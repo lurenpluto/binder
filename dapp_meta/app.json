@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "did": "did:bns:binder.lurenpluto",
+  "name": "binder",
+  "version": "0.1.0",
+  "owner": "did:bns:lurenpluto",
+  "author": "did:bns:lurenpluto",
+  "show_name": "Binder 笔记",
+  "categories": [
+    "web"
+  ],
+  "permissions": [],
+  "selector_type": "static",
+  "presentation": {
+    "title": {
+      "zh-CN": "Binder 笔记",
+      "en": "Binder"
+    },
+    "summary": {
+      "zh-CN": "自由摆放文字与图片，在自己的 BuckyOS 中积累笔记。",
+      "en": "Freeform notes with native BuckyOS document storage."
+    },
+    "description": {},
+    "icons": {},
+    "links": {
+      "app_icon_url": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTYiIGZpbGw9IiM3NDYwYWEiLz48cGF0aCBkPSJNMjEgMTRoMTlhOCA4IDAgMCAxIDAgMTZoLTZhOSA5IDAgMCAxIDAgMThIMjFWMTRaIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0xNCAyM2gxMG0tMTAgOWgxMG0tMTAgOWgxMCIgc3Ryb2tlPSIjZDhjOWYyIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPjwvc3ZnPgo="
+    },
+    "license": "MIT"
+  },
+  "service_config_tips": {
+    "buckets": {
+      "documents": {
+        "kind": "object",
+        "data_policy": "documents",
+        "versioning": false
+      },
+      "assets": {
+        "kind": "data",
+        "data_policy": "documents",
+        "versioning": false
+      }
+    }
+  }
+}

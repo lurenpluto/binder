@@ -1,6 +1,7 @@
 node_modules/
 dist/
 dapp_dist/
+releases/
 .local/
 test-results/
 playwright-report/

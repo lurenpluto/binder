@@ -71,3 +71,26 @@ test('invalid imported hierarchy, executable links, and missing assets are rejec
   image.pages[0].blocks.push({ id: uid(), kind: 'image', assetId: 'missing', alt: '', x: 0, y: 0, width: 100, height: 100 })
   assert.throws(() => validateLibrary(image))
 })
+
+test('a recovery action selected before save completion still resolves after deterministic replay', () => {
+  const library = createLibrary(1000), pageId = library.pages[0].id
+  const command = { kind: 'delete' as const, type: 'page' as const, id: pageId }
+  const optimistic = applyCommand(library, command, 2000, () => 'delete-operation')
+  const restore = { kind: 'trash.restore' as const, id: optimistic.trash[0].id }
+  const durable = applyCommand(library, command, 2000, () => 'delete-operation')
+  const recovered = applyCommand(durable, restore, 3000)
+  assert.deepEqual(recovered.pages[0], library.pages[0])
+  assert.equal(recovered.trash.length, 0)
+})
+
+test('malformed rich text is rejected before it can break the editor on import or reopen', () => {
+  const library = createLibrary()
+  for (const content of [
+    { type: 'doc', content: [] },
+    { type: 'doc', content: [{ type: 'text', text: '没有段落' }] },
+    { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text' }] }] },
+    { type: 'doc', content: [{ type: 'bullet_list', content: [{ type: 'paragraph' }] }] },
+  ]) {
+    assert.throws(() => applyCommand(library, { kind: 'block.set', pageId: library.pages[0].id, block: { ...textBlock(), kind: 'text', content } }))
+  }
+})

@@ -105,6 +105,20 @@ try {
   assert.deepEqual(await read.json(), payload)
   passed('structured object registration, binding and read')
 
+  const [httpId, httpText] = ndn.buildNamedObjectByJson('jobj', { schema: 'binder.probe.v1', text: 'browser registration route' })
+  const registered = await fetch(`${endpoint}/ndm/v1/store/put_object`, {
+    method: 'POST', headers: { authorization: `Bearer ${alice}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ obj_id: String(httpId), obj_data: httpText }),
+  })
+  assert(registered.ok, await registered.text())
+  await client.put(bucketId, { key: 'probe/http', obj_id: String(httpId) })
+  assert.equal((await (await client.fetchObject(bucketId, 'probe/http')).json()).text, 'browser registration route')
+  const unauthenticated = await fetch(`${endpoint}/ndm/v1/store/put_object`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ obj_id: String(httpId), obj_data: httpText }),
+  })
+  assert([401, 403].includes(unauthenticated.status))
+  passed('HTTP registration route validates an authenticated session')
+
   const initial = await client.batch(bucketId, [
     { op: 'put', key: 'heads/library', obj_id: id, if_none_match: '*' },
     { op: 'put', key: 'commits/initial', obj_id: id, if_none_match: '*' },

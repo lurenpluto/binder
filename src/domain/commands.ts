@@ -7,6 +7,8 @@ export type Command =
   | { kind: 'rename'; type: 'notebook' | 'section' | 'page'; id: string; title: string }
   | { kind: 'page.move'; id: string; sectionId: string; beforeId?: string }
   | { kind: 'section.move'; id: string; notebookId: string; beforeId?: string }
+  | { kind: 'notebook.move'; id: string; beforeId?: string }
+  | { kind: 'block.patch'; pageId: string; blockId: string; patch: Partial<Omit<Block, 'id' | 'kind'>> & { content?: import('./model.ts').RichNode } }
   | { kind: 'block.set'; pageId: string; block: Block }
   | { kind: 'block.delete'; pageId: string; blockId: string }
   | { kind: 'asset.add'; asset: Asset }
@@ -24,19 +26,31 @@ function required<T extends { id: string }>(items: T[], id: string, type: string
   if (!result) throw new MissingEntity(type)
   return result
 }
-function checkpoint(library: Library, page: Page, now: number, label = '', named = false) {
+function checkpoint(library: Library, page: Page, now: number, label = '', named = false, makeId = uid) {
   const last = library.history.filter(item => item.pageId === page.id).sort((a, b) => b.savedAt - a.savedAt)[0]
   if (!named && last && (now - last.savedAt < 300_000 || same(last.page, page))) return
-  library.history.push({ id: uid(), pageId: page.id, page: structuredClone(page), savedAt: now, label, named })
+  library.history.push({ id: makeId(), pageId: page.id, page: structuredClone(page), savedAt: now, label, named })
   const automatic = library.history.filter(item => !item.named && item.pageId === page.id).sort((a, b) => b.savedAt - a.savedAt)
   const kept = new Set(automatic.filter((item, index) => index < 20 && now - item.savedAt < 30 * 86400_000).map(item => item.id))
   library.history = library.history.filter(item => item.named || item.pageId !== page.id || kept.has(item.id))
 }
-export function applyCommand(source: Library, command: Command, now = Date.now()): Library {
+export function applyCommand(source: Library, command: Command, now = Date.now(), makeId = uid): Library {
   const library = structuredClone(source)
   const page = (id: string) => required(library.pages, id, '页面')
   const nextOrder = (items: { order: number }[]) => Math.max(-1, ...items.map(item => item.order)) + 1
   switch (command.kind) {
+    case 'notebook.move': {
+      const item = required(library.notebooks, command.id, '笔记本')
+      const siblings = ordered(library.notebooks.filter(n => n.id !== item.id))
+      const at = command.beforeId ? siblings.findIndex(n => n.id === command.beforeId) : siblings.length
+      if (at < 0) throw new MissingEntity('排序目标')
+      siblings.splice(at, 0, item); siblings.forEach((n, i) => { n.order = i }); break
+    }
+    case 'block.patch': {
+      const item = page(command.pageId)
+      const block = required(item.blocks, command.blockId, '内容块')
+      return applyCommand(source, { kind: 'block.set', pageId: item.id, block: { ...block, ...command.patch, id: block.id, kind: block.kind } as Block }, now, makeId)
+    }
     case 'notebook.add':
       library.notebooks.push({ id: command.id, title: command.title, color: command.color ?? '#7162bd', order: nextOrder(library.notebooks), createdAt: now }); break
     case 'section.add':
@@ -48,13 +62,13 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
     case 'rename': {
       const items = command.type === 'page' ? library.pages : command.type === 'section' ? library.sections : library.notebooks
       const item = required<{ id: string; title: string }>(items, command.id, '内容')
-      if (command.type === 'page') { checkpoint(library, page(command.id), now); page(command.id).modifiedAt = now }
+      if (command.type === 'page') { checkpoint(library, page(command.id), now, '', false, makeId); page(command.id).modifiedAt = now }
       item.title = command.title; break
     }
     case 'page.move': {
       required(library.sections, command.sectionId, '目标分区')
       const item = page(command.id)
-      checkpoint(library, item, now, '移动前')
+      checkpoint(library, item, now, '移动前', false, makeId)
       const siblings = ordered(library.pages.filter(p => p.sectionId === command.sectionId && p.id !== item.id))
       const at = command.beforeId ? siblings.findIndex(p => p.id === command.beforeId) : siblings.length
       if (at < 0) throw new MissingEntity('排序目标')
@@ -74,13 +88,13 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
       const item = page(command.pageId)
       const index = item.blocks.findIndex(b => b.id === command.block.id)
       if (index >= 0 && same(item.blocks[index], command.block)) return source
-      checkpoint(library, item, now)
+      checkpoint(library, item, now, '', false, makeId)
       if (index < 0) item.blocks.push(command.block); else item.blocks[index] = command.block
       item.modifiedAt = now; break
     }
     case 'block.delete': {
       const item = page(command.pageId)
-      checkpoint(library, item, now, '删除内容前')
+      checkpoint(library, item, now, '删除内容前', false, makeId)
       item.blocks = item.blocks.filter(b => b.id !== command.blockId); item.modifiedAt = now; break
     }
     case 'asset.add': library.assets[command.asset.id] = command.asset; break
@@ -89,7 +103,7 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
       const sections = command.type === 'section' ? [required(library.sections, command.id, '分区')] : library.sections.filter(s => notebooks.some(n => n.id === s.notebookId))
       const pages = command.type === 'page' ? [page(command.id)] : library.pages.filter(p => sections.some(s => s.id === p.sectionId))
       const title = command.type === 'page' ? titleOf(pages[0]) : (command.type === 'section' ? sections[0].title : notebooks[0].title)
-      library.trash.push({ id: uid(), kind: command.type, title, deletedAt: now, notebooks, sections, pages })
+      library.trash.push({ id: makeId(), kind: command.type, title, deletedAt: now, notebooks, sections, pages })
       library.notebooks = library.notebooks.filter(n => !notebooks.includes(n))
       library.sections = library.sections.filter(s => !sections.includes(s))
       library.pages = library.pages.filter(p => !pages.includes(p)); break
@@ -111,11 +125,11 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
       library.trash = library.trash.filter(t => t.id !== item.id); break
     }
     case 'trash.purge': library.trash = library.trash.filter(item => item.id !== command.id); break
-    case 'history.save': checkpoint(library, page(command.pageId), now, command.label || '手动保存的版本', true); break
+    case 'history.save': checkpoint(library, page(command.pageId), now, command.label || '手动保存的版本', true, makeId); break
     case 'history.restore': {
       const version = required<HistoryEntry>(library.history, command.id, '历史版本')
       const current = page(version.pageId)
-      checkpoint(library, current, now, '恢复前的版本', true)
+      checkpoint(library, current, now, '恢复前的版本', true, makeId)
       current.title = version.page.title; current.blocks = structuredClone(version.page.blocks); current.modifiedAt = now; break
     }
   }

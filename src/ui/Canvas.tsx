@@ -1,0 +1,103 @@
+import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
+import type { EditorView } from 'prosemirror-view'
+import { Editor } from '../editor/Editor.tsx'
+import { type Block, type Page, type Placement } from '../domain/model.ts'
+import type { Controller } from '../app/controller.ts'
+import { Icon } from './Icon.tsx'
+
+function Picture({ block, controller }: { block: Extract<Block, { kind: 'image' }>; controller: Controller }) {
+  const [url, setUrl] = useState(''), [error, setError] = useState(''), [retry, setRetry] = useState(0)
+  useEffect(() => {
+    let disposed = false, objectUrl = ''
+    setError('')
+    void controller.image(block.assetId).then(blob => {
+      if (!disposed) { objectUrl = URL.createObjectURL(blob); setUrl(objectUrl) }
+    }).catch(error => { if (!disposed) setError(error.message) })
+    return () => { disposed = true; if (objectUrl) URL.revokeObjectURL(objectUrl) }
+  }, [block.assetId, controller, retry])
+  if (error) return <div className="image-error"><Icon name="image" /><p>{error}</p><button onClick={() => setRetry(retry + 1)}>重试图片</button></div>
+  return url ? <img src={url} alt={block.alt} draggable={false} onError={() => setError('图片无法解码，请重试或检查备份来源')} /> : <div className="image-error">正在读取图片…</div>
+}
+function ContentBlock({ block, pageId, controller, readOnly, active, onSelect, onEditor, autoFocus }: {
+  block: Block; pageId: string; controller: Controller; readOnly: boolean; active: boolean; onSelect: () => void; onEditor: (view: EditorView) => void; autoFocus: boolean
+}) {
+  const [draft, setDraft] = useState<Placement | null>(null)
+  const gesture = useRef<{ x: number; y: number; placement: Placement; resize: boolean } | null>(null)
+  const element = useRef<HTMLElement>(null)
+  useEffect(() => {
+    if (block.kind !== 'text' || readOnly) return
+    const observer = new ResizeObserver(() => {
+      const height = Math.ceil(element.current!.getBoundingClientRect().height - 28)
+      if (!gesture.current && height > block.height + 2) controller.dispatch({ kind: 'block.patch', pageId, blockId: block.id, patch: { height } })
+    })
+    observer.observe(element.current!)
+    return () => observer.disconnect()
+  }, [block.id, block.kind, block.height, pageId, controller, readOnly])
+  function start(event: ReactPointerEvent<HTMLButtonElement>, resize: boolean) {
+    if (readOnly || event.button !== 0) return
+    event.preventDefault(); onSelect()
+    const bounds = element.current!.getBoundingClientRect()
+    const placement = { x: block.x, y: block.y, width: block.width, height: resize ? Math.max(block.height, bounds.height - 28) : block.height }
+    gesture.current = { x: event.clientX, y: event.clientY, placement, resize }
+    setDraft(placement); event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  function drag(event: ReactPointerEvent<HTMLButtonElement>) {
+    const start = gesture.current
+    if (!start) return
+    const dx = event.clientX - start.x, dy = event.clientY - start.y
+    setDraft(start.resize ? { ...start.placement, width: Math.max(120, start.placement.width + dx), height: Math.max(60, start.placement.height + dy) }
+      : { ...start.placement, x: Math.max(0, start.placement.x + dx), y: Math.max(140, start.placement.y + dy) })
+  }
+  function end(event: ReactPointerEvent<HTMLButtonElement>) {
+    if (!gesture.current) return
+    if (draft) controller.dispatch({ kind: 'block.patch', pageId, blockId: block.id, patch: draft })
+    gesture.current = null; setDraft(null)
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId)
+  }
+  function keyboard(event: React.KeyboardEvent, resize: boolean) {
+    if (readOnly || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+    event.preventDefault()
+    const delta = event.shiftKey ? 1 : 10
+    const dx = event.key === 'ArrowRight' ? delta : event.key === 'ArrowLeft' ? -delta : 0
+    const dy = event.key === 'ArrowDown' ? delta : event.key === 'ArrowUp' ? -delta : 0
+    controller.dispatch({ kind: 'block.patch', pageId, blockId: block.id, patch: resize ? { width: Math.max(120, block.width + dx), height: Math.max(60, block.height + dy) } : { x: Math.max(0, block.x + dx), y: Math.max(140, block.y + dy) } })
+  }
+  const placement = draft ?? block
+  return <article ref={element} className={`content-block ${block.kind} ${active ? 'active' : ''} ${draft ? 'dragging' : ''}`} data-block-id={block.id}
+    style={{ left: placement.x, top: placement.y, width: placement.width, minHeight: placement.height + 28 }} onPointerDown={onSelect}>
+    {!readOnly && <div className="block-handle">
+      <button aria-label="移动内容块" title="拖动移动，也可使用方向键微调" onPointerDown={event => start(event, false)} onPointerMove={drag} onPointerUp={end} onPointerCancel={() => { gesture.current = null; setDraft(null) }} onKeyDown={event => keyboard(event, false)}><Icon name="move" size={14} /><span>{block.kind === 'text' ? '文字' : '图片'}</span></button>
+      <button aria-label="删除内容块" title="删除内容块（可从历史恢复）" onClick={() => controller.dispatch({ kind: 'block.delete', pageId, blockId: block.id })}><Icon name="close" size={14} /></button>
+    </div>}
+    {block.kind === 'text' ? <div style={{ minHeight: placement.height }}><Editor content={block.content} readOnly={readOnly} autoFocus={autoFocus} onFocus={onEditor} onChange={content => controller.dispatch({ kind: 'block.patch', pageId, blockId: block.id, patch: { content } })} /></div>
+      : <div className="picture" style={{ height: placement.height }}><Picture block={block} controller={controller} /></div>}
+    {!readOnly && <button className="resize-handle" aria-label="调整内容块大小" title="拖动调整大小，也可使用方向键" onPointerDown={event => start(event, true)} onPointerMove={drag} onPointerUp={end} onPointerCancel={() => { gesture.current = null; setDraft(null) }} onKeyDown={event => keyboard(event, true)}><Icon name="resize" size={16} /></button>}
+  </article>
+}
+export function Canvas({ page, controller, readOnly, onEditor, addText, selected, setSelected }: {
+  page: Page; controller: Controller; readOnly: boolean; onEditor: (view: EditorView | null) => void; addText: (x: number, y: number) => void; selected: string | null; setSelected: (id: string | null) => void
+}) {
+  const viewport = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const position = controller.getSnapshot().view.positions[page.id]
+    viewport.current!.scrollTo(position?.x ?? 0, position?.y ?? 0)
+    onEditor(null)
+    return () => { onEditor(null) }
+  }, [page.id])
+  const width = Math.max(1040, ...page.blocks.map(block => block.x + block.width + 160))
+  const height = Math.max(1100, ...page.blocks.map(block => block.y + block.height + 400))
+  return <div className="canvas-viewport" ref={viewport} data-testid="canvas-viewport" onScroll={event => controller.position(page.id, event.currentTarget.scrollLeft, event.currentTarget.scrollTop)}>
+    <div className="canvas" style={{ width, minHeight: height }} data-testid="canvas" onDoubleClick={event => {
+      if (readOnly || event.target !== event.currentTarget) return
+      const bounds = event.currentTarget.getBoundingClientRect(); addText(Math.max(0, event.clientX - bounds.left), Math.max(140, event.clientY - bounds.top))
+    }} onPointerDown={event => { if (event.target === event.currentTarget) { setSelected(null); onEditor(null) } }}>
+      <div className="page-heading">
+        <input aria-label="页面标题" placeholder="无标题页面" value={page.title} readOnly={readOnly} maxLength={10000} onChange={event => controller.dispatch({ kind: 'rename', type: 'page', id: page.id, title: event.target.value })} />
+        <div className="page-date">{new Date(page.createdAt).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}<span>·</span>{new Date(page.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}</div>
+      </div>
+      {!page.blocks.length && <div className="blank-page"><span className="blank-symbol"><Icon name="text" size={28} /></span><h2>从一个想法开始</h2><p>双击空白处写下文字，或在这里粘贴一张图片。</p><button disabled={readOnly} onClick={() => addText(56, 180)}><Icon name="plus" size={16} />开始记录</button><span className="blank-note">自由摆放，让笔记按你的方式展开</span></div>}
+      {page.blocks.map(block => <ContentBlock key={`${page.id}:${block.id}`} block={block} pageId={page.id} controller={controller} readOnly={readOnly} active={selected === block.id}
+        onSelect={() => setSelected(block.id)} onEditor={view => { setSelected(block.id); onEditor(view) }} autoFocus={selected === block.id} />)}
+    </div>
+  </div>
+}

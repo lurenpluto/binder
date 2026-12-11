@@ -1,0 +1,213 @@
+import { applyCommand, type Command } from '../domain/commands.ts'
+import { assetIds, createLibrary, ordered, same, uid, type Asset, type Library } from '../domain/model.ts'
+import { appendLibrary } from '../domain/recovery.ts'
+import { BrowserStore, type ViewState } from '../storage/local.ts'
+import { exportBackup, importBackup } from '../storage/backup.ts'
+import { SyncCoordinator, type LocalRecord, type RemoteRepository, type SyncEvent } from '../sync/coordinator.ts'
+
+export interface Remote extends RemoteRepository { image(asset: Asset): Promise<Blob> }
+export interface Snapshot { library: Library; record: LocalRecord; view: ViewState; saving: boolean; error: string | null; sync: SyncEvent['kind']; syncError: string | null; readOnly: boolean }
+interface Mutation { id: string; commands: Command[]; assets: { id: string; bytes: Blob }[]; now: number }
+function applyMutation(library: Library, mutation: Mutation): Library {
+  // Optimistic rendering and durable replay must create the same recovery IDs.
+  return mutation.commands.reduce((lib, command, index) => applyCommand(lib, command, mutation.now, () => `${mutation.id}_${index}`), library)
+}
+
+export class Controller {
+  readonly store: BrowserStore
+  readonly remote?: Remote
+  readonly label: string
+  private record: LocalRecord
+  private view: ViewState
+  private queue: Mutation[] = []
+  private listeners = new Set<() => void>()
+  private saving: Promise<void> | null = null
+  private synchronizing: Promise<void> | null = null
+  private error: string | null = null
+  private syncError: string | null = null
+  private syncState: SyncEvent['kind'] = 'idle'
+  private timer?: ReturnType<typeof setTimeout>
+  private maxTimer?: ReturnType<typeof setTimeout>
+  private interval?: ReturnType<typeof setInterval>
+  private releaseLock?: () => void
+  private channel: BroadcastChannel
+  private coordinator?: SyncCoordinator
+  private readOnly = false
+  private closed = false
+  snapshot: Snapshot
+  private constructor(store: BrowserStore, record: LocalRecord, view: ViewState, label: string, remote?: Remote) {
+    this.store = store; this.record = record; this.view = view; this.remote = remote; this.label = label
+    this.snapshot = { library: record.library, record, view, saving: false, error: null, sync: 'idle', syncError: null, readOnly: false }
+    this.channel = new BroadcastChannel(`binder:${store.scope}`)
+    this.channel.onmessage = () => { if (this.readOnly) void this.refresh() }
+    if (remote) this.coordinator = new SyncCoordinator(store, remote, event => {
+      this.syncState = event.kind
+      this.syncError = event.kind === 'error' ? event.message : null
+      this.publish()
+    })
+  }
+  static async open(scope: string, label: string, remote?: Remote): Promise<Controller> {
+    const store = await BrowserStore.open(scope)
+    if (!await store.exists()) {
+      // A new online device must read the remote root successfully. A network or
+      // authorization failure must never be mistaken for an empty notebook.
+      const head = await remote?.read()
+      await store.initialize(head?.library ?? createLibrary(), head ?? undefined)
+    }
+    const controller = new Controller(store, await store.read(), await store.view(), label, remote)
+    if (!navigator.locks) throw new Error('当前浏览器缺少安全的多窗口编辑锁，请使用新版浏览器。')
+    await new Promise<void>((resolve, reject) => {
+      void navigator.locks.request(`binder-editor:${scope}`, { ifAvailable: true }, lock => {
+        controller.readOnly = !lock
+        resolve()
+        if (lock) return new Promise<void>(release => { controller.releaseLock = release })
+      }).catch(reject)
+    })
+    controller.publish()
+    if (!controller.readOnly && remote) {
+      controller.interval = setInterval(() => void controller.sync(), 15000)
+      void controller.sync()
+    }
+    return controller
+  }
+  subscribe = (listener: () => void): (() => void) => { this.listeners.add(listener); return () => this.listeners.delete(listener) }
+  getSnapshot = (): Snapshot => this.snapshot
+  private publish(): void {
+    let library = this.record.library
+    try { for (const mutation of this.queue) library = applyMutation(library, mutation) }
+    catch (error) { this.error = message(error); library = this.snapshot.library }
+    this.snapshot = { library, record: this.record, view: this.view, saving: this.queue.length > 0, error: this.error, sync: this.syncState, syncError: this.syncError, readOnly: this.readOnly }
+    for (const listener of this.listeners) listener()
+  }
+  dispatch(commands: Command | Command[], assets: Mutation['assets'] = []): void {
+    if (this.readOnly || this.closed) throw new Error('当前窗口仅供查看')
+    const mutation = { id: uid(), commands: Array.isArray(commands) ? commands : [commands], assets, now: Date.now() }
+    // Validate before accepting an optimistic change.
+    applyMutation(this.snapshot.library, mutation)
+    this.queue.push(mutation); this.publish()
+    if (!this.error) void this.flush().catch(() => {})
+  }
+  async flush(): Promise<void> {
+    if (this.saving) return this.saving
+    this.error = null
+    this.saving = (async () => {
+      while (this.queue.length) {
+        const mutation = this.queue[0]
+        this.record = await this.store.transaction(current => ({ ...current, sequence: current.sequence + 1,
+          library: applyMutation(current.library, mutation),
+        }), mutation.assets)
+        this.queue.shift(); this.publish(); this.channel.postMessage('changed')
+      }
+      this.schedule()
+    })().catch(error => { this.error = message(error); this.publish(); throw error }).finally(() => { this.saving = null })
+    return this.saving
+  }
+  private schedule(): void {
+    if (!this.remote || this.readOnly || this.closed) return
+    clearTimeout(this.timer)
+    this.timer = setTimeout(() => void this.sync(), 1000)
+    this.maxTimer ??= setTimeout(() => void this.sync(), 5000)
+  }
+  async refresh(): Promise<void> {
+    if (this.queue.length) return
+    const record = await this.store.read()
+    if (!this.queue.length && record.sequence >= this.record.sequence) { this.record = record; this.publish() }
+  }
+  async sync(): Promise<void> {
+    if (!this.coordinator || this.readOnly || this.closed || this.error) return
+    if (this.synchronizing) return this.synchronizing
+    clearTimeout(this.timer); clearTimeout(this.maxTimer); this.maxTimer = undefined
+    this.synchronizing = (async () => {
+      await this.flush()
+      clearTimeout(this.timer); clearTimeout(this.maxTimer); this.maxTimer = undefined
+      await navigator.locks.request(`binder-sync:${this.store.scope}`, () => this.coordinator!.sync())
+    })().catch(error => { this.syncError = message(error); this.syncState = 'error' }).finally(async () => {
+      await this.refresh(); this.channel.postMessage('changed'); this.synchronizing = null
+    })
+    return this.synchronizing
+  }
+  select(pageId?: string, sectionId?: string, notebookId?: string): void {
+    const library = this.snapshot.library
+    const page = library.pages.find(item => item.id === pageId)
+    const section = library.sections.find(item => item.id === (page?.sectionId ?? sectionId))
+    this.view = { ...this.view, pageId: page?.id, sectionId: section?.id, notebookId: section?.notebookId ?? notebookId }
+    this.publish(); void this.store.setView(this.view).catch(error => { this.error = message(error); this.publish() })
+  }
+  position(pageId: string, x: number, y: number): void {
+    this.view = { ...this.view, positions: { ...this.view.positions, [pageId]: { x, y } } }
+    void this.store.setView(this.view).catch(() => {})
+  }
+  async image(id: string): Promise<Blob> {
+    const pending = this.queue.flatMap(item => item.assets).find(item => item.id === id)
+    if (pending) return pending.bytes
+    const bytes = await this.store.asset(id)
+    if (bytes) return bytes
+    const asset = this.snapshot.library.assets[id]
+    if (!asset || !this.remote) throw new Error('图片尚未下载到本机，请联网后重试')
+    const downloaded = await this.remote.image(asset)
+    await this.store.cacheAsset(id, downloaded)
+    return downloaded
+  }
+  async addImage(pageId: string, file: File, x: number, y: number): Promise<void> {
+    if (!/^image\/(png|jpeg|webp|gif|avif)$/.test(file.type) || file.size > 32 * 1024 * 1024 || !file.size) throw new Error('请选择不超过 32 MiB 的 PNG、JPEG、WebP、GIF 或 AVIF 图片')
+    const bitmap = await createImageBitmap(file)
+    const width = Math.max(64, Math.min(bitmap.width, 560)), height = Math.max(24, Math.round(width * bitmap.height / bitmap.width))
+    bitmap.close()
+    const assetId = uid()
+    this.dispatch([
+      { kind: 'asset.add', asset: { id: assetId, name: file.name || '粘贴的图片', mime: file.type, size: file.size } },
+      { kind: 'block.set', pageId, block: { id: uid(), kind: 'image', assetId, alt: file.name || '粘贴的图片', x, y, width, height } },
+    ], [{ id: assetId, bytes: file }])
+    await this.flush()
+  }
+  backup(): Promise<Blob> { return exportBackup(this.snapshot.library, id => this.image(id)) }
+  async import(blob: Blob): Promise<void> {
+    if (this.readOnly || this.closed) throw new Error('当前窗口仅供查看')
+    await this.flush()
+    const source = await importBackup(blob)
+    for (const bytes of source.images.values()) {
+      try { (await createImageBitmap(bytes)).close() }
+      catch { throw new Error('备份包含无法读取的图片；本机笔记未修改') }
+    }
+    const before = this.record
+    const copied = appendLibrary(before.library, source.library, '导入')
+    const assets = copied.assetCopies.map(item => ({ id: item.to, bytes: source.images.get(item.from)! }))
+    this.record = await this.store.transaction(current => {
+      if (!same(current, before)) throw new Error('笔记刚刚变化，请重试导入')
+      return { ...current, library: copied.library, sequence: current.sequence + 1 }
+    }, assets)
+    this.publish(); this.select(undefined, undefined, copied.notebookIds[0]); this.schedule(); this.channel.postMessage('changed')
+  }
+  async keepBoth(): Promise<void> {
+    if (this.readOnly || this.closed) throw new Error('当前窗口仅供查看')
+    await this.flush()
+    const before = this.record
+    const conflict = before.conflict
+    if (!conflict) return
+    const copied = appendLibrary(conflict.remote.library, before.library, '本机恢复副本')
+    const assets = await Promise.all(copied.assetCopies.map(async item => ({ id: item.to, bytes: await this.image(item.from) })))
+    this.record = await this.store.transaction(current => {
+      if (this.queue.length || !same(current, before)) throw new Error('笔记刚刚变化，请重试')
+      return { ...current, library: copied.library, base: conflict.remote.library, remoteRootId: conflict.remote.rootId, remoteVersion: conflict.remote.version ?? null, sequence: current.sequence + 1, pending: null, conflict: null }
+    }, assets)
+    this.publish(); this.schedule(); this.channel.postMessage('changed')
+  }
+  async cacheImages(): Promise<void> {
+    for (const id of assetIds(this.snapshot.library)) await this.image(id)
+  }
+  close(): void {
+    this.closed = true; this.coordinator?.stop()
+    clearTimeout(this.timer); clearTimeout(this.maxTimer); clearInterval(this.interval)
+    this.channel.close(); this.releaseLock?.(); this.store.close()
+  }
+}
+export const message = (error: unknown): string => error instanceof Error ? error.message : '操作失败，请重试'
+export function selection(snapshot: Snapshot) {
+  const { library, view } = snapshot
+  const notebook = library.notebooks.find(item => item.id === view.notebookId) ?? ordered(library.notebooks)[0]
+  const sections = ordered(library.sections.filter(item => item.notebookId === notebook?.id))
+  const section = sections.find(item => item.id === view.sectionId) ?? sections[0]
+  const pages = ordered(library.pages.filter(item => item.sectionId === section?.id))
+  const page = pages.find(item => item.id === view.pageId) ?? pages[0]
+  return { notebook, sections, section, pages, page }
+}

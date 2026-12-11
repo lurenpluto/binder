@@ -75,11 +75,14 @@ export function validateLibrary(value: unknown): asserts value is Library {
   const checkNotebook = (item: Notebook) => { if (!text(item.title) || !text(item.color, 32) || !number(item.order) || !number(item.createdAt)) fail('笔记本') }
   const checkSection = (item: Section) => { if (!text(item.title) || !id(item.notebookId) || !number(item.order) || !number(item.createdAt)) fail('分区') }
   const nodeTypes = new Set(['doc', 'paragraph', 'text', 'heading', 'bullet_list', 'ordered_list', 'list_item', 'blockquote', 'code_block', 'hard_break', 'horizontal_rule'])
+  const blockTypes = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'blockquote', 'code_block', 'horizontal_rule'])
   const markTypes = new Set(['strong', 'em', 'code', 'link', 'underline'])
   const checkNode = (node: RichNode, depth = 0): void => {
     if (!record(node) || depth > 40 || !nodeTypes.has(node.type) || (node.text !== undefined && !text(node.text, 2_000_000))) fail('富文本')
     if (node.attrs !== undefined && !record(node.attrs)) fail('富文本属性')
-    if (node.type === 'heading' && ![1, 2, 3].includes(Number(node.attrs?.level))) fail('标题级别')
+    if (node.type === 'heading' && ![1, 2, 3].includes(node.attrs?.level as number)) fail('标题级别')
+    if (node.type === 'ordered_list' && node.attrs?.order !== undefined && (!Number.isSafeInteger(node.attrs.order) || (node.attrs.order as number) < 1 || (node.attrs.order as number) > 1000000)) fail('列表起始编号')
+    if (node.type === 'text' ? !node.text : node.text !== undefined) fail('文字节点')
     if (node.marks !== undefined) {
       if (!Array.isArray(node.marks) || node.marks.length > 8) fail('文字格式')
       for (const mark of node.marks) {
@@ -91,6 +94,14 @@ export function validateLibrary(value: unknown): asserts value is Library {
       if (!Array.isArray(node.content) || node.content.length > 100000) fail('富文本内容')
       node.content.forEach(child => checkNode(child, depth + 1))
     }
+    const children = node.content ?? []
+    if (['text', 'hard_break', 'horizontal_rule'].includes(node.type) && children.length) fail('叶节点内容')
+    if (['doc', 'blockquote'].includes(node.type) && (!children.length || children.some(child => !blockTypes.has(child.type)))) fail('文档块结构')
+    if (['paragraph', 'heading'].includes(node.type) && children.some(child => !['text', 'hard_break'].includes(child.type))) fail('段落结构')
+    if (node.type === 'code_block' && children.some(child => child.type !== 'text' || !!child.marks?.length)) fail('代码块结构')
+    if (['bullet_list', 'ordered_list'].includes(node.type) && (!children.length || children.some(child => child.type !== 'list_item'))) fail('列表结构')
+    if (node.type === 'list_item' && (children[0]?.type !== 'paragraph' || children.some(child => !blockTypes.has(child.type)))) fail('列表条目结构')
+    if (!['text', 'hard_break'].includes(node.type) && node.marks?.length) fail('块节点文字格式')
   }
   const checkPage = (page: Page) => {
     if (!record(page) || !id(page.id) || !id(page.sectionId) || !text(page.title) || !number(page.order) || !number(page.createdAt) || !number(page.modifiedAt) || !Array.isArray(page.blocks) || page.blocks.length > 10000) fail('页面')
