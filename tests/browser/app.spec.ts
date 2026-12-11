@@ -28,7 +28,7 @@ test('multiple rich text blocks, geometry, page navigation and viewport survive 
   const block = page.locator('.content-block').last()
   const before = await block.evaluate(element => ({ left: element.style.left, top: element.style.top, width: element.style.width }))
   await block.getByRole('button', { name: '移动内容块', exact: true }).press('ArrowRight')
-  await block.getByRole('button', { name: '调整内容块大小', exact: true }).press('ArrowRight')
+  await block.getByRole('button', { name: '调整文字框宽度', exact: true }).press('ArrowRight')
   await saved(page)
   await expect(block).toHaveCSS('left', `${parseFloat(before.left) + 10}px`)
   await expect(block).toHaveCSS('width', `${parseFloat(before.width) + 10}px`)
@@ -152,7 +152,7 @@ test('pointer movement and resizing persist; moving between sections preserves i
   const box = (await handle.boundingBox())!
   await page.mouse.move(box.x + 30, box.y + 12); await page.mouse.down(); await page.mouse.move(box.x + 180, box.y + 82, { steps: 5 }); await page.mouse.up()
   await expect(block).toHaveCSS('left', '206px'); await expect(block).toHaveCSS('top', '250px')
-  const size = (await block.getByRole('button', { name: '调整内容块大小', exact: true }).boundingBox())!
+  const size = (await block.getByRole('button', { name: '调整文字框宽度', exact: true }).boundingBox())!
   await page.mouse.move(size.x + 8, size.y + 8); await page.mouse.down(); await page.mouse.move(size.x + 88, size.y + 48, { steps: 5 }); await page.mouse.up()
   await expect(block).toHaveCSS('width', '500px'); await saved(page)
   await page.getByRole('button', { name: '新分区', exact: true }).click()
@@ -208,18 +208,126 @@ test('pasting an image creates an independent durable page block', async ({ page
   await page.reload(); await expect(page.getByRole('img', { name: 'pasted.png' })).toBeVisible()
 })
 
-test('long text grows its saved bounds so a new block starts below existing content', async ({ page }) => {
+test('long text expands the canvas and places new text and images below its rendered bounds', async ({ page, context }) => {
   await start(page)
-  await text(page, Array.from({ length: 24 }, (_, index) => `第 ${index + 1} 行，持续记录。`).join('\n'))
+  await text(page, Array.from({ length: 100 }, (_, index) => `第 ${index + 1} 行，持续记录。`).join('\n'))
   const first = page.locator('.content-block').first()
-  await expect.poll(() => first.evaluate(element => parseFloat(element.style.minHeight))).toBeGreaterThan(500)
+  await expect.poll(() => first.evaluate(element => element.getBoundingClientRect().height)).toBeGreaterThan(2000)
   await saved(page)
   const height = await first.evaluate(element => element.getBoundingClientRect().height)
+  await expect.poll(() => page.getByTestId('canvas').evaluate(element => element.offsetHeight)).toBeGreaterThan(180 + height)
+  const secondWindow = await context.newPage(); await start(secondWindow)
+  await expect(secondWindow.getByRole('textbox', { name: '笔记正文' })).toHaveAttribute('contenteditable', 'false')
+  await expect.poll(() => secondWindow.getByTestId('canvas').evaluate(element => element.offsetHeight)).toBeGreaterThan(180 + height)
+  await secondWindow.close()
+  await image(page)
+  expect(await page.locator('.content-block.image').evaluate(element => element.offsetTop)).toBeGreaterThan(180 + height)
   await text(page, '第二块内容')
   const secondTop = await page.locator('.content-block').last().evaluate(element => parseFloat(element.style.top))
   expect(secondTop).toBeGreaterThan(180 + height)
   await page.reload()
   await expect(page.getByRole('textbox', { name: '笔记正文' }).last()).toHaveText('第二块内容')
+})
+
+test('text paragraphs are compact and the frame grows and shrinks with content', async ({ page }) => {
+  await start(page)
+  const editor = await text(page, '7.4版本培养计划')
+  await editor.press('End'); await editor.press('Enter'); await editor.pressSequentially('女皇')
+  await editor.press('Enter'); await editor.pressSequentially('达妮卡')
+  const paragraphs = editor.locator('p'), block = page.locator('.content-block.text')
+  await expect(paragraphs).toHaveCount(3)
+  const lines = await paragraphs.evaluateAll(elements => elements.map(element => element.getBoundingClientRect().top))
+  expect(lines[1] - lines[0]).toBeGreaterThan(18)
+  expect(lines[1] - lines[0]).toBeLessThanOrEqual(24)
+  expect(lines[2] - lines[1]).toBeCloseTo(lines[1] - lines[0])
+  expect(await block.locator('.block-handle').evaluate(element => element.getBoundingClientRect().height)).toBeLessThanOrEqual(18)
+  const threeLines = (await block.boundingBox())!.height
+  expect(threeLines).toBeLessThan(105)
+  await editor.press('Enter')
+  await expect.poll(async () => (await block.boundingBox())!.height).toBeGreaterThan(threeLines + 20)
+  await editor.press('Backspace')
+  await expect.poll(async () => (await block.boundingBox())!.height).toBe(threeLines)
+  await saved(page); await page.reload()
+  await expect(editor.locator('p')).toHaveText(['7.4版本培养计划', '女皇', '达妮卡'])
+  await expect.poll(async () => (await block.boundingBox())!.height).toBe(threeLines)
+  await editor.fill('')
+  await expect.poll(async () => (await block.boundingBox())!.height).toBeLessThan(60)
+})
+
+test('text resizing ignores vertical gestures and reflows its height when width changes', async ({ page }) => {
+  await start(page)
+  const editor = await text(page, '缩窄文字框后，这段文字应该自动换行并增加高度，拉宽后应当恢复原来的高度。')
+  const block = page.locator('.content-block.text'), handle = block.getByRole('button', { name: '调整文字框宽度' })
+  const before = (await block.boundingBox())!
+  const resize = async (dx: number, dy: number) => {
+    const bounds = (await handle.boundingBox())!
+    const x = bounds.x + bounds.width / 2, y = bounds.y + bounds.height / 2
+    await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx, y + dy, { steps: 5 }); await page.mouse.up()
+  }
+  await resize(0, 100)
+  await handle.press('ArrowDown'); await handle.press('ArrowUp')
+  expect((await block.boundingBox())!.height).toBe(before.height)
+  expect((await block.boundingBox())!.width).toBe(before.width)
+  await resize(-200, 100)
+  await expect(block).toHaveCSS('width', `${before.width - 200}px`)
+  await expect.poll(async () => (await block.boundingBox())!.height).toBeGreaterThan(before.height)
+  await resize(200, -100)
+  await expect.poll(async () => (await block.boundingBox())!.height).toBe(before.height)
+  await handle.press('Shift+ArrowLeft')
+  await expect(block).toHaveCSS('width', `${before.width - 1}px`)
+  await saved(page); await page.reload()
+  await expect(block).toHaveCSS('width', `${before.width - 1}px`)
+  await expect(editor).toContainText('拉宽后应当恢复原来的高度')
+})
+
+test('legacy text heights and font reflow never write document revisions on opening', async ({ page }) => {
+  await start(page); await text(page, '旧文字框也应随内容自动收起')
+  const record = await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>((resolve, reject) => {
+      const req = indexedDB.open(`binder-v1:local:${location.origin}`); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error)
+    })
+    const tx = database.transaction('records', 'readwrite'), store = tx.objectStore('records')
+    const req = store.get('library')
+    const value = await new Promise<import('../../src/sync/coordinator.ts').LocalRecord>((resolve, reject) => { req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error) })
+    value.library.pages[0].blocks[0].height = 3500
+    store.put(value, 'library')
+    await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onerror = () => reject(tx.error) })
+    database.close(); return value
+  })
+  await page.addInitScript(() => {
+    const original = IDBObjectStore.prototype.put
+    IDBObjectStore.prototype.put = function (...args: Parameters<typeof original>) {
+      if (this.name === 'records') throw new Error('Opening and layout must not write a document revision')
+      return original.apply(this, args)
+    }
+  })
+  await page.reload()
+  const block = page.locator('.content-block.text')
+  await expect.poll(async () => (await block.boundingBox())!.height).toBeLessThan(60)
+  await page.getByRole('textbox', { name: '笔记正文' }).evaluate(element => { element.style.fontSize = '32px' })
+  await expect.poll(async () => (await block.boundingBox())!.height).toBeGreaterThan(90)
+  await saved(page)
+  const after = await page.evaluate(async () => {
+    const database = await new Promise<IDBDatabase>(resolve => { const req = indexedDB.open(`binder-v1:local:${location.origin}`); req.onsuccess = () => resolve(req.result) })
+    const req = database.transaction('records').objectStore('records').get('library')
+    const value = await new Promise(resolve => { req.onsuccess = () => resolve(req.result) })
+    database.close(); return value
+  })
+  expect(after).toEqual(record)
+})
+
+test('images retain two-dimensional resizing and restore their size after reload', async ({ page }) => {
+  await start(page); await image(page)
+  const block = page.locator('.content-block.image'), picture = block.locator('.picture')
+  const before = (await picture.boundingBox())!, handle = block.getByRole('button', { name: '调整内容块大小', exact: true })
+  const bounds = (await handle.boundingBox())!
+  await page.mouse.move(bounds.x + 8, bounds.y + 8); await page.mouse.down()
+  await page.mouse.move(bounds.x + 88, bounds.y + 48, { steps: 5 }); await page.mouse.up()
+  await expect(picture).toHaveCSS('height', `${before.height + 40}px`)
+  await handle.press('ArrowDown'); await handle.press('ArrowRight')
+  await saved(page); await page.reload()
+  await expect(picture).toHaveCSS('height', `${before.height + 50}px`)
+  await expect(picture).toHaveCSS('width', `${before.width + 90}px`)
 })
 
 test('compact title rows open a page-specific menu for rename and recoverable deletion', async ({ page }) => {

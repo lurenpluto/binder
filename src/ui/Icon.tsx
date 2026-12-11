@@ -8,6 +8,7 @@ const paths: Record<string, string> = {
   undo: 'M5 8h9a6 6 0 0 1 0 12h-3M5 8l4-4M5 8l4 4', redo: 'M19 8h-9a6 6 0 0 0 0 12h3M19 8l-4-4M19 8l-4 4',
   move: 'M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3m-9-9-3 3 3 3m12-6 3 3-3 3',
   resize: 'm9 19 10-10m-5 10 5-5', book: 'M5 3h14v18H5zM9 3v18M3 7h4M3 12h4M3 17h4',
+  'resize-width': 'M3 12h18m-14-4-4 4 4 4m10-8 4 4-4 4',
   page: 'M6 3h9l4 4v14H6zM14 3v5h5M9 12h7M9 16h5', download: 'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
   upload: 'M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5', cloud: 'M7 18a5 5 0 0 1-1-10 6 6 0 0 1 11-1 5 5 0 0 1 0 11M9 13l3 3 5-5',
   list: 'M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01', arrow: 'm9 5 7 7-7 7',

@@ -62,7 +62,9 @@ BINDER_SDK_PATH=/path/to/sdk/node.mjs BINDER_NFS_BIN=/path/to/nfs_server npm run
 npm run package
 ```
 
-使用本机 `/opt/buckyos/bin/buckyos`（可通过 `BUCKYOS_CLI` 修改）。交付副本为 `releases/binder-0.1.0.pikg`，旁边附 SHA-256 和工具校验报告；`dapp_dist` 保留给工具管理。当前为**未签名开发包**，本命令不安装、不发布，也不修改现有 Zone。
+使用本机 `/opt/buckyos/bin/buckyos`（可通过 `BUCKYOS_CLI` 修改）。交付副本为 `releases/binder-<版本号>.pikg`，旁边附 SHA-256 和工具校验报告；`dapp_dist` 保留给工具管理。当前为**未签名开发包**，本命令不安装、不发布，也不修改现有 Zone。
+
+本机 OOD 首次安装或升级现有包：`node scripts/deploy-ood.mjs`；先从当前源码打包再部署：`node scripts/deploy-ood.mjs --build`。同版本内容不同时自动递增补丁版本并升级，保留应用数据。认证方式、具体行为与验证边界见 [OOD 部署说明](doc/deployment-ood.md)。
 
 ## 代码结构
 

@@ -2,7 +2,7 @@
   "schema_version": 1,
   "did": "did:bns:binder.lurenpluto",
   "name": "binder",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "owner": "did:bns:lurenpluto",
   "author": "did:bns:lurenpluto",
   "show_name": "Binder 笔记",
