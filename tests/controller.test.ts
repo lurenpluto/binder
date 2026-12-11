@@ -3,7 +3,7 @@ import { strict as assert } from 'node:assert'
 import { Controller } from '../src/app/controller.ts'
 import { BrowserStore } from '../src/storage/local.ts'
 import { exportBackup } from '../src/storage/backup.ts'
-import { applyCommand } from '../src/domain/commands.ts'
+import { applyCommand, textBlock } from '../src/domain/commands.ts'
 import { createLibrary, uid, type Library } from '../src/domain/model.ts'
 import type { LocalRecord } from '../src/sync/coordinator.ts'
 
@@ -84,4 +84,63 @@ test('conflict recovery preserves edits made while image download is pending and
   const copied = restored.library.pages.find(page => page.id !== pageId)!.blocks[0]
   assert(copied.kind === 'image')
   assert.equal(images.get(copied.assetId), bytes)
+})
+
+test('a copied page keeps its snapshot and image bytes after source deletion and pastes with independent identities', async t => {
+  let library = createLibrary()
+  const source = library.pages[0], text = { ...textBlock(80, 160), content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '复制时的正文', marks: [{ type: 'strong' }] }] }] } }
+  const bytes = new Blob(['image fixture'], { type: 'image/png' })
+  library = applyCommand(library, { kind: 'rename', type: 'page', id: source.id, title: '源页面' })
+  library = applyCommand(library, { kind: 'block.set', pageId: source.id, block: text })
+  library = applyCommand(library, { kind: 'asset.add', asset: { id: 'image', name: 'test.png', mime: bytes.type, size: bytes.size, objectId: `cyfile:${'a'.repeat(64)}` } })
+  library = applyCommand(library, { kind: 'block.set', pageId: source.id, block: { id: uid(), kind: 'image', assetId: 'image', alt: 'test.png', x: 360, y: 240, width: 200, height: 100 } })
+  const { controller, store, images } = await fixture(t, library)
+  images.set('image', bytes)
+  const copy = await controller.copyPage(source.id)
+  controller.dispatch({ kind: 'rename', type: 'page', id: source.id, title: '复制后的修改' })
+  controller.dispatch({ kind: 'delete', type: 'page', id: source.id })
+  await controller.flush()
+  controller.dispatch({ kind: 'trash.purge', id: (await store.read()).library.trash[0].id })
+  const notebookId = uid(), sectionId = uid()
+  controller.dispatch([{ kind: 'notebook.add', id: notebookId, title: '另一本笔记' }, { kind: 'section.add', id: sectionId, notebookId, title: '目标分区' }])
+  await controller.pastePage(sectionId, copy)
+  await controller.pastePage(sectionId, copy)
+  const pasted = (await store.read()).library.pages
+  assert.equal(pasted.length, 2)
+  assert.equal(new Set(pasted.map(page => page.id)).size, 2)
+  assert(pasted.every(page => page.id !== source.id && page.sectionId === sectionId && page.title === '源页面'))
+  assert.deepEqual(pasted.map(page => page.order), [0, 1])
+  for (const page of pasted) {
+    assert.notEqual(page.blocks[0].id, text.id)
+    assert.deepEqual({ ...page.blocks[0], id: text.id }, text)
+    const image = page.blocks[1]
+    assert(image.kind === 'image')
+    assert.notEqual(image.assetId, 'image')
+    assert.equal(images.get(image.assetId), bytes)
+    assert.equal((await store.read()).library.assets[image.assetId].objectId, undefined)
+    assert.deepEqual([image.x, image.y, image.width, image.height], [360, 240, 200, 100])
+  }
+  assert.notEqual(pasted[0].blocks[1].id, pasted[1].blocks[1].id)
+  controller.dispatch({ kind: 'rename', type: 'page', id: pasted[0].id, title: '只修改第一份' })
+  await controller.flush()
+  assert.equal((await store.read()).library.pages[1].title, '源页面')
+})
+
+test('copy fails if an image is unavailable and paste rejects a removed destination without accepting partial data', async t => {
+  let library = createLibrary()
+  const pageId = library.pages[0].id, sectionId = library.sections[0].id
+  const bytes = new Blob(['image'], { type: 'image/png' })
+  library = applyCommand(library, { kind: 'asset.add', asset: { id: 'image', name: 'test.png', mime: bytes.type, size: bytes.size } })
+  library = applyCommand(library, { kind: 'block.set', pageId, block: { id: uid(), kind: 'image', assetId: 'image', alt: 'test.png', x: 50, y: 180, width: 100, height: 100 } })
+  const { controller, store, images } = await fixture(t, library)
+  await assert.rejects(controller.copyPage(pageId), /图片尚未下载/)
+  images.set('image', bytes)
+  const copy = await controller.copyPage(pageId)
+  controller.dispatch({ kind: 'delete', type: 'section', id: sectionId })
+  await controller.flush()
+  const before = await store.read()
+  await assert.rejects(controller.pastePage(sectionId, copy), /分区已不存在/)
+  assert.deepEqual(await store.read(), before)
+  assert.equal(images.size, 1)
+  assert.equal(controller.getSnapshot().saving, false)
 })

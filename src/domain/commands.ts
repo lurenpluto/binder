@@ -3,7 +3,7 @@ import { emptyText, ordered, same, titleOf, uid, validateLibrary, type Asset, ty
 export type Command =
   | { kind: 'notebook.add'; id: string; title: string; color?: string }
   | { kind: 'section.add'; id: string; notebookId: string; title: string }
-  | { kind: 'page.add'; id: string; sectionId: string; title?: string }
+  | { kind: 'page.add'; id: string; sectionId: string; title?: string; blocks?: Block[] }
   | { kind: 'rename'; type: 'notebook' | 'section' | 'page'; id: string; title: string }
   | { kind: 'page.move'; id: string; sectionId: string; beforeId?: string }
   | { kind: 'section.move'; id: string; notebookId: string; beforeId?: string }
@@ -58,7 +58,7 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
       library.sections.push({ id: command.id, notebookId: command.notebookId, title: command.title, order: nextOrder(library.sections.filter(s => s.notebookId === command.notebookId)), createdAt: now }); break
     case 'page.add':
       required(library.sections, command.sectionId, '分区')
-      library.pages.push({ id: command.id, sectionId: command.sectionId, title: command.title ?? '', order: nextOrder(library.pages.filter(p => p.sectionId === command.sectionId)), createdAt: now, modifiedAt: now, blocks: [] }); break
+      library.pages.push({ id: command.id, sectionId: command.sectionId, title: command.title ?? '', order: nextOrder(library.pages.filter(p => p.sectionId === command.sectionId)), createdAt: now, modifiedAt: now, blocks: structuredClone(command.blocks ?? []) }); break
     case 'rename': {
       const items = command.type === 'page' ? library.pages : command.type === 'section' ? library.sections : library.notebooks
       const item = required<{ id: string; title: string }>(items, command.id, '内容')

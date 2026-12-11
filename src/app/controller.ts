@@ -1,11 +1,12 @@
 import { applyCommand, type Command } from '../domain/commands.ts'
-import { assetIds, createLibrary, ordered, same, uid, type Asset, type Library } from '../domain/model.ts'
+import { assetIds, createLibrary, ordered, same, uid, type Asset, type Library, type Page } from '../domain/model.ts'
 import { appendLibrary } from '../domain/recovery.ts'
 import { BrowserStore, type ViewState } from '../storage/local.ts'
 import { exportBackup, importBackup } from '../storage/backup.ts'
 import { SyncCoordinator, type LocalRecord, type RemoteRepository, type SyncEvent } from '../sync/coordinator.ts'
 
 export interface Remote extends RemoteRepository { image(asset: Asset): Promise<Blob> }
+export interface PageCopy { page: Pick<Page, 'title' | 'blocks'>; assets: { asset: Asset; bytes: Blob }[] }
 export interface Snapshot { library: Library; record: LocalRecord; view: ViewState; saving: boolean; error: string | null; sync: SyncEvent['kind']; syncError: string | null; readOnly: boolean }
 interface Mutation { id: string; commands: Command[]; assets: { id: string; bytes: Blob }[]; now: number }
 function applyMutation(library: Library, mutation: Mutation): Library {
@@ -159,6 +160,30 @@ export class Controller {
       { kind: 'block.set', pageId, block: { id: uid(), kind: 'image', assetId, alt: file.name || '粘贴的图片', x, y, width, height } },
     ], [{ id: assetId, bytes: file }])
     await this.flush()
+  }
+  async copyPage(pageId: string): Promise<PageCopy> {
+    const library = this.snapshot.library
+    const page = library.pages.find(item => item.id === pageId)
+    if (!page) throw new Error('要复制的页面已不存在')
+    const copy = structuredClone({ title: page.title, blocks: page.blocks })
+    const ids = [...new Set(copy.blocks.flatMap(block => block.kind === 'image' ? [block.assetId] : []))]
+    const assets = await Promise.all(ids.map(async id => ({ asset: structuredClone(library.assets[id]), bytes: await this.image(id) })))
+    return { page: copy, assets }
+  }
+  async pastePage(sectionId: string, copy: PageCopy): Promise<void> {
+    const id = uid(), remapped = new Map(copy.assets.map(({ asset }) => [asset.id, uid()]))
+    const assets = copy.assets.map(({ asset, bytes }) => ({ id: remapped.get(asset.id)!, bytes }))
+    const commands: Command[] = copy.assets.map(({ asset }) => {
+      const { objectId: _objectId, ...metadata } = asset
+      return { kind: 'asset.add', asset: { ...metadata, id: remapped.get(asset.id)! } }
+    })
+    commands.push({ kind: 'page.add', id, sectionId, title: copy.page.title, blocks: structuredClone(copy.page.blocks).map(block =>
+      block.kind === 'image' ? { ...block, id: uid(), assetId: remapped.get(block.assetId)! } : { ...block, id: uid() },
+    ) })
+    // The copied document and all of its image bytes share one durable write.
+    this.dispatch(commands, assets)
+    await this.flush()
+    this.select(id)
   }
   backup(): Promise<Blob> { return exportBackup(this.snapshot.library, id => this.image(id)) }
   async import(blob: Blob): Promise<void> {

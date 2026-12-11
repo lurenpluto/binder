@@ -6,8 +6,9 @@ import { ordered, pageText, titleOf, uid } from '../domain/model.ts'
 import { format, setLink, type Format } from '../editor/Editor.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Icon } from './Icon.tsx'
+import { PageList } from './PageList.tsx'
 
-type Dialog = 'new-notebook' | 'new-section' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | null
+type Dialog = 'new-notebook' | 'new-section' | 'rename-page' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | null
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current!.showModal(); return () => ref.current?.close() }, [])
@@ -27,6 +28,7 @@ export function App({ controller }: { controller: Controller }) {
   const [search, setSearch] = useState(''), [dialog, setDialog] = useState<Dialog>(null), [value, setValue] = useState('')
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [selected, setSelected] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorView | null>(null), [destination, setDestination] = useState('')
+  const [renaming, setRenaming] = useState<string | null>(null)
   const [mobilePages, setMobilePages] = useState(false), [online, setOnline] = useState(navigator.onLine)
   const file = useRef<HTMLInputElement>(null), backupFile = useRef<HTMLInputElement>(null)
   function run(action: () => void | Promise<void>) {
@@ -44,6 +46,13 @@ export function App({ controller }: { controller: Controller }) {
   }, [controller])
   useEffect(() => { setEditor(null); setSelected(null); document.title = page ? `${titleOf(page)} · Binder` : 'Binder · 笔记' }, [page?.id])
   function choose(id: string) { controller.select(id); setMobilePages(false) }
+  function renamePage(id: string) {
+    const item = library.pages.find(page => page.id === id)
+    if (item) { setRenaming(id); open('rename-page', item.title) }
+  }
+  function removePage(id: string) {
+    run(() => { controller.dispatch({ kind: 'delete', type: 'page', id }); setNotice('页面已移入回收站，可随时恢复。') })
+  }
   function addPage() {
     if (!section) return open('new-section')
     const id = uid(); controller.dispatch({ kind: 'page.add', id, sectionId: section.id }); controller.select(id); setSearch(''); setMobilePages(false)
@@ -119,23 +128,22 @@ export function App({ controller }: { controller: Controller }) {
         <footer className="note-footer"><span>{notebook?.title ?? 'Binder'}{section && <><Icon name="arrow" size={12} />{section.title}</>}</span><span>{page ? `${page.blocks.length} 个内容块` : ''}<span className="footer-tip">双击空白处添加文字</span></span></footer>
       </main>
       <aside className={`page-rail ${mobilePages ? 'mobile-open' : ''}`} aria-label="页面列表">
-        <div className="rail-heading"><div><span className="eyebrow">{query ? '搜索结果' : '当前分区'}</span><h2>{query ? `找到 ${shownPages.length} 页` : section?.title ?? '页面'}<span>{query ? '' : pages.length}</span></h2></div><button className="icon-button" title="添加页面" aria-label="添加页面" disabled={disabled || !section} onClick={addPage}><Icon name="plus" /></button></div>
-        <div className="page-list">{shownPages.map(item => <button className={`page-card ${page?.id === item.id ? 'current' : ''}`} key={item.id} onClick={() => choose(item.id)} aria-current={page?.id === item.id ? 'page' : undefined}>
-          <span className="card-title"><Icon name="page" size={16} />{titleOf(item)}</span><span className="card-preview">{pageText(item).trim().slice(0, 70) || '空白页，等待新的想法'}</span><span className="card-date">{query ? library.sections.find(s => s.id === item.sectionId)?.title : new Date(item.modifiedAt).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })}</span>
-        </button>)}{!shownPages.length && <p className="rail-empty">{query ? '没有找到匹配的笔记' : '这里还没有页面'}</p>}</div>
-        {page && <div className="page-actions"><button disabled={disabled} onClick={() => open('move-page')}>移动 / 排序</button><button disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'delete', type: 'page', id: page.id }); setNotice('页面已移入回收站，可随时恢复。') })}><Icon name="trash" size={15} />删除页面</button></div>}
-        <div className="rail-bottom"><Icon name="book" size={16} /><span>想法有处可归</span></div>
+        <div className="rail-heading"><h2><span className="rail-title">{query ? '搜索结果' : section?.title ?? '页面'}</span><span className="rail-count">{shownPages.length}</span></h2><button className="icon-button" title="添加页面" aria-label="添加页面" disabled={disabled || !section} onClick={addPage}><Icon name="plus" /></button></div>
+        <PageList controller={controller} pages={shownPages} currentId={page?.id} sectionId={section?.id} search={!!query} readOnly={readOnly} busy={busy}
+          choose={choose} rename={renamePage} remove={removePage} run={run} pasted={() => { setSearch(''); setMobilePages(false) }} />
+        {page && <div className="page-actions"><button disabled={disabled} onClick={() => open('move-page')}>移动 / 排序</button><button disabled={disabled} onClick={() => removePage(page.id)}><Icon name="trash" size={15} />删除页面</button></div>}
       </aside>
     </div>
     <input ref={file} data-testid="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden onChange={event => { if (event.target.files) run(() => images(event.target.files!)); event.target.value = '' }} />
     <input ref={backupFile} data-testid="backup-input" type="file" accept=".json,.binder.json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) run(() => controller.import(file)); event.target.value = '' }} />
-    {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步' })[dialog]} close={() => setDialog(null)}>
+    {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', 'rename-page': '重命名页面', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步' })[dialog]} close={() => setDialog(null)}>
       {notice && <p className="error-text" role="alert">{notice}</p>}
-      {(dialog === 'new-notebook' || dialog === 'new-section' || dialog === 'link') && <form onSubmit={event => { event.preventDefault(); run(() => {
+      {(dialog === 'new-notebook' || dialog === 'new-section' || dialog === 'rename-page' || dialog === 'link') && <form onSubmit={event => { event.preventDefault(); run(() => {
         if (dialog === 'link') setLink(editor, value.trim())
+        else if (dialog === 'rename-page' && renaming) controller.dispatch({ kind: 'rename', type: 'page', id: renaming, title: value.trim() })
         else { const id = uid(); if (!value.trim()) throw new Error('请输入名称'); if (dialog === 'new-notebook') { controller.dispatch({ kind: 'notebook.add', id, title: value.trim() }); controller.select(undefined, undefined, id) } else if (notebook) { controller.dispatch({ kind: 'section.add', id, notebookId: notebook.id, title: value.trim() }); controller.select(undefined, id) } }
         setDialog(null)
-      }) }}><label className="field">{dialog === 'link' ? '链接地址（留空移除链接）' : '名称'}<input autoFocus value={value} onChange={event => setValue(event.target.value)} placeholder={dialog === 'link' ? 'https://' : '例如：工作手记'} maxLength={200} /></label><div className="modal-actions"><button type="button" onClick={() => setDialog(null)}>取消</button><button className="primary" type="submit" disabled={disabled}>确定</button></div></form>}
+      }) }}><label className="field">{dialog === 'link' ? '链接地址（留空移除链接）' : '名称'}<input autoFocus value={value} onChange={event => setValue(event.target.value)} placeholder={dialog === 'link' ? 'https://' : '例如：工作手记'} maxLength={dialog === 'rename-page' ? 10000 : 200} /></label><div className="modal-actions"><button type="button" onClick={() => setDialog(null)}>取消</button><button className="primary" type="submit" disabled={disabled}>确定</button></div></form>}
       {dialog === 'move-page' && page && <><p className="muted">移动保留页面内容、图片和历史。</p><label className="field">目标分区<select value={destination} onChange={event => setDestination(event.target.value)}>{movePageOptions}</select></label><div className="modal-actions"><button disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'page.move', id: page.id, sectionId: destination, beforeId: ordered(library.pages.filter(p => p.sectionId === destination && p.id !== page.id))[0]?.id }); controller.select(page.id); setDialog(null) })}>移到最前</button><button className="primary" disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'page.move', id: page.id, sectionId: destination }); controller.select(page.id); setDialog(null) })}>移到末尾</button></div></>}
       {dialog === 'history' && page && <><p className="muted">自动记录会合并中间状态。恢复前也会保留当前版本。</p><form className="inline-form" onSubmit={event => { event.preventDefault(); run(() => { controller.dispatch({ kind: 'history.save', pageId: page.id, label: value.trim() || '手动保存的版本' }); setValue('') }) }}><input aria-label="版本名称" placeholder="为当前版本命名" value={value} onChange={event => setValue(event.target.value)} /><button type="submit" disabled={disabled}>保存版本</button></form><div className="recovery-list">{library.history.filter(item => item.pageId === page.id).slice().sort((a, b) => b.savedAt - a.savedAt).map(item => <div className="recovery-row" key={item.id}><div><strong>{item.label || '自动历史'}</strong><time>{new Date(item.savedAt).toLocaleString('zh-CN')}</time><p>{item.page.title || pageText(item.page).slice(0, 120) || '空白页面'}</p></div><button disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'history.restore', id: item.id }); setDialog(null) })}>恢复</button></div>)}{!library.history.some(item => item.pageId === page.id) && <p className="muted">记录变化后，历史版本会出现在这里。</p>}</div></>}
       {dialog === 'trash' && <><p className="muted">删除的笔记保留在这里。原分区不存在时，可选择新的恢复位置。</p><label className="field">页面恢复位置<select value={destination} onChange={event => setDestination(event.target.value)}><option value="">原位置</option>{movePageOptions}</select></label><div className="recovery-list">{library.trash.slice().reverse().map(item => <div className="recovery-row" key={item.id}><div><strong>{item.title || '无标题页面'}</strong><time>{new Date(item.deletedAt).toLocaleString('zh-CN')} · {item.pages.length} 页</time></div><button disabled={disabled} onClick={() => run(() => controller.dispatch({ kind: 'trash.restore', id: item.id, sectionId: item.kind === 'page' && destination ? destination : undefined }))}>恢复</button><button className="icon-button danger" aria-label={`移除回收站条目 ${item.title}`} disabled={disabled} onClick={() => { if (window.confirm('从回收站移除此条目？已有历史版本仍可能保留内容；此操作不会立即清理远端空间。')) run(() => controller.dispatch({ kind: 'trash.purge', id: item.id })) }}><Icon name="trash" size={15} /></button></div>)}{!library.trash.length && <p className="muted">回收站是空的。</p>}</div></>}
