@@ -15,7 +15,17 @@ export function ContextMenu({ label, target, close, children, className = '' }: 
     ;(menu.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu).focus()
   }, [target])
   useEffect(() => {
-    const outside = (event: Event) => { if (!(event.target instanceof Node) || !ref.current?.contains(event.target)) close() }
+    const anchor = target.trigger.getBoundingClientRect()
+    const outside = (event: Event) => {
+      if (event.target instanceof Node && ref.current?.contains(event.target)) return
+      // A wide table can finish scrolling into view before the right click,
+      // but deliver its scroll event after this menu has already opened.
+      if (event.type === 'scroll' && event.target instanceof Element && event.target.contains(target.trigger)) {
+        const current = target.trigger.getBoundingClientRect()
+        if (current.x === anchor.x && current.y === anchor.y) return
+      }
+      close()
+    }
     const dismiss = () => close()
     document.addEventListener('pointerdown', outside, true)
     window.addEventListener('scroll', outside, true)
@@ -27,7 +37,7 @@ export function ContextMenu({ label, target, close, children, className = '' }: 
       window.removeEventListener('resize', dismiss)
       window.removeEventListener('blur', dismiss)
     }
-  }, [close])
+  }, [close, target])
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close(true); return }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return

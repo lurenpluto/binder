@@ -6,7 +6,7 @@ import { Controller, message, selection } from '../app/controller.ts'
 import { textBlock } from '../domain/commands.ts'
 import { ordered, pageText, plainText, titleOf, uid, visibleBlock, type Block, type Section } from '../domain/model.ts'
 import { format, setLink, type Format } from '../editor/Editor.tsx'
-import { clipboardTable, createTable, insertTable, pasteTable } from '../editor/tables.ts'
+import { clipboardTable, insertTable, pasteTable } from '../editor/tables.ts'
 import { TablePicker } from './TablePicker.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Icon } from './Icon.tsx'
@@ -248,8 +248,7 @@ export function App({ controller }: { controller: Controller }) {
           <TablePicker key={page?.id} editor={editor} disabled={disabled || !page} onLeave={() => {
             const draft = snapshot.emptyText
             if (draft) controller.discardEmptyText(draft.pageId, draft.block.id)
-          }} insert={(view, rows, cols) => run(() => {
-            const table = createTable(rows, cols)
+          }} insert={(view, table) => run(() => {
             if (view) insertTable(view, table)
             else addText(undefined, undefined, table)
           })} />

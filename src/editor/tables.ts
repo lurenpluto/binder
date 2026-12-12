@@ -67,17 +67,26 @@ export const exitTable: Command = (state, dispatch) => {
 }
 
 // Spreadsheets quote fields containing tabs, line breaks or double quotes.
-export function parseDelimited(text: string, separator: string, trimFinalLine = false): string[][] {
+export function parseDelimited(text: string, separator: string, source: 'text' | 'clipboard' | 'file' = 'text'): string[][] {
   const rows: string[][] = []
   let row: string[] = [], field = '', quoted = false
   let input = text.replace(/\r\n?/g, '\n')
-  if (trimFinalLine) input = input.replace(/\n$/, '')
+  if (source !== 'text') input = input.replace(/\n$/, '')
+  let breaks = 0
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]
     if (quoted) {
+      // Every in-cell newline becomes a separate hard_break node. A small
+      // file can otherwise expand to millions of nodes within one cell.
+      if (source === 'file' && ch === '\n' && ++breaks > 10000) throw new Error('格内换行超过 10000 个，请分段导入')
       if (ch !== '"') field += ch
       else if (input[i + 1] === '"') { field += '"'; i++ }
-      else quoted = false
+      else {
+        if (source === 'file' && i + 1 < input.length && input[i + 1] !== separator && input[i + 1] !== '\n') {
+          throw new Error('结束引号后需要分隔符或换行，请检查文件和列分隔符')
+        }
+        quoted = false
+      }
     } else if (ch === '"' && !field) quoted = true
     else if (ch === separator || ch === '\n') {
       row.push(field); field = ''
@@ -85,12 +94,12 @@ export function parseDelimited(text: string, separator: string, trimFinalLine = 
       if (ch === '\n') { rows.push(row); row = [] }
     } else field += ch
   }
-  if (quoted) throw new Error('表格中的引号未闭合，请检查复制的范围')
+  if (quoted) throw new Error('表格中的引号未闭合，请检查内容')
   row.push(field); rows.push(row)
   checkTableSize(rows.length, row.length)
   return rows
 }
-export function parseTsv(text: string) { return parseDelimited(text, '\t', true) }
+export function parseTsv(text: string) { return parseDelimited(text, '\t', 'clipboard') }
 
 // Return null for ordinary prose. HTML takes precedence over an accompanying
 // screenshot, retaining the displayed values in BuckyOS typed tables too.

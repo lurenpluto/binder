@@ -11,8 +11,8 @@ import { exitTable } from './tables.ts'
 import { commonStyles, fills, selectCells, styleCells, toggleFirst } from './tableFormat.ts'
 import { Icon } from '../ui/Icon.tsx'
 
-export function TableMenu({ view, target, dismiss, convert }: {
-  view: EditorView; target: MenuAnchor; dismiss: () => void; convert: () => void
+export function TableMenu({ view, target, dismiss, convert, inspect }: {
+  view: EditorView; target: MenuAnchor; dismiss: () => void; convert: () => void; inspect: () => void
 }) {
   if (view.isDestroyed || !view.editable || !isInTable(view.state)) return null
   const { map, left, right, top, bottom } = selectedRect(view.state)
@@ -69,7 +69,10 @@ export function TableMenu({ view, target, dismiss, convert }: {
       {item('切换首列表头', toggleFirst('column'))}
     </div>
     <div role="separator" />
-    <button role="menuitem" tabIndex={-1} onClick={() => { close(true); convert() }}>表格转文字</button>
+    <div className="table-pairs">
+      <button role="menuitem" tabIndex={-1} onClick={() => { close(true); inspect() }}>表格数据</button>
+      <button role="menuitem" tabIndex={-1} onClick={() => { close(true); convert() }}>表格转文字</button>
+    </div>
     {item('在表格下方输入', exitTable)}
     <div role="separator" />
     {item('删除表格', deleteTable)}

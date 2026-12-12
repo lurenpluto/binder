@@ -10,6 +10,7 @@ import { CellSelection, columnResizing, deleteCellSelection, goToNextCell, isInT
 import { CELL_WIDTH, clipboardText, exitTable, nextCell } from './tables.ts'
 import { TableMenu } from './TableMenu.tsx'
 import { TableConversion } from './TableConversion.tsx'
+import { TableData } from './TableData.tsx'
 import { menuAnchor, type MenuAnchor } from '../ui/ContextMenu.tsx'
 import { hasContent, type RichNode } from '../domain/model.ts'
 
@@ -46,6 +47,7 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus, restor
   const host = useRef<HTMLDivElement>(null), editor = useRef<EditorView | null>(null)
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const [converting, setConverting] = useState(false)
+  const [inspecting, setInspecting] = useState(false)
   const callbacks = useRef({ onChange, onFocus, readOnly }); callbacks.current = { onChange, onFocus, readOnly }
   useLayoutEffect(() => {
     const edits = history()
@@ -164,7 +166,9 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus, restor
   }, [content, readOnly])
   return <>
     <div ref={host} className="editor-host" />
-    {menu && editor.current && <TableMenu view={editor.current} target={menu} dismiss={() => setMenu(null)} convert={() => setConverting(true)} />}
+    {menu && editor.current && <TableMenu view={editor.current} target={menu} dismiss={() => setMenu(null)}
+      inspect={() => setInspecting(true)} convert={() => setConverting(true)} />}
     {converting && editor.current && <TableConversion view={editor.current} dismiss={() => setConverting(false)} />}
+    {inspecting && editor.current && <TableData view={editor.current} dismiss={() => setInspecting(false)} />}
   </>
 }

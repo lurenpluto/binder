@@ -1,10 +1,13 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import type { Node as PMNode } from 'prosemirror-model'
 import type { EditorView } from 'prosemirror-view'
 import { isInTable } from 'prosemirror-tables'
 import { TableMenu } from '../editor/TableMenu.tsx'
 import { TableConversion } from '../editor/TableConversion.tsx'
-import { textSource } from '../editor/tables.ts'
+import { TableData } from '../editor/TableData.tsx'
+import { TableImport } from '../editor/TableImport.tsx'
+import { createTable, textSource } from '../editor/tables.ts'
 import { menuAnchor, type MenuAnchor } from './ContextMenu.tsx'
 import { MAX_TABLE_COLS, MAX_TABLE_ROWS } from '../domain/table.ts'
 import { Icon } from './Icon.tsx'
@@ -13,13 +16,15 @@ const COLS = 8, ROWS = 6
 
 export function TablePicker({ editor, disabled, insert, onLeave }: {
   editor: EditorView | null; disabled: boolean
-  insert: (view: EditorView | null, rows: number, cols: number) => void
+  insert: (view: EditorView | null, table: PMNode) => void
   onLeave: () => void
 }) {
   const button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null)
   const [target, setTarget] = useState<{ view: EditorView | null } | null>(null)
   const [menu, setMenu] = useState<{ view: EditorView; anchor: MenuAnchor } | null>(null)
   const [convert, setConvert] = useState<EditorView | null>(null)
+  const [inspect, setInspect] = useState<EditorView | null>(null)
+  const [importing, setImporting] = useState<{ view: EditorView | null } | null>(null)
   const [rows, setRows] = useState('2'), [cols, setCols] = useState('3')
   const choose = (row: number, col: number) => { setRows(String(row)); setCols(String(col)) }
   function close(restore = false) {
@@ -32,7 +37,7 @@ export function TablePicker({ editor, disabled, insert, onLeave }: {
   function submit(row: number, col: number) {
     if (!target || disabled || target.view?.isDestroyed) return
     close()
-    insert(target.view, row, col)
+    insert(target.view, createTable(row, col))
   }
   useLayoutEffect(() => {
     if (!target) return
@@ -105,9 +110,15 @@ export function TablePicker({ editor, disabled, insert, onLeave }: {
           title={inTable ? '转换整张表格' : '选择文字或把光标放在普通段落中'}
           onClick={() => { close(true); setConvert(active) }}>{inTable ? '表格转文字' : '文字转表格'}</button>
       </div>
+      <div className="picker-actions">
+        {inTable && <button onClick={() => { close(true); setInspect(active) }}>表格数据</button>}
+        <button onClick={() => { close(); setImporting(target) }}>导入 CSV / TSV</button>
+      </div>
     </div>, container)}
     {menu && createPortal(<TableMenu view={menu.view} target={menu.anchor} dismiss={() => setMenu(null)}
-      convert={() => setConvert(menu.view)} />, document.body)}
+      inspect={() => setInspect(menu.view)} convert={() => setConvert(menu.view)} />, document.body)}
     {convert && <TableConversion view={convert} dismiss={() => setConvert(null)} />}
+    {inspect && <TableData view={inspect} dismiss={() => setInspect(null)} />}
+    {importing && <TableImport view={importing.view} insert={insert} disabled={disabled} dismiss={() => setImporting(null)} />}
   </>
 }
