@@ -21,6 +21,19 @@ test('document graph round-trips hierarchy, history, trash, text and layout with
   const restored = await decodeLibrary(graph.rootId, async id => { const text = graph.objects.get(id); assert(text); return text }, codec)
   assert(same(restored, library))
 })
+test('renaming the default section preserves its identity and all page object IDs', async () => {
+  const library = createLibrary(1000), section = library.sections[0]
+  const before = encodeLibrary(library, codec)
+  const renamed = applyCommand(library, { kind: 'rename', type: 'section', id: section.id, title: '生活记录' }, 2000)
+  const after = encodeLibrary(renamed, codec)
+  const ids = (graph: typeof before, kind: string) => [...graph.objects].filter(([, text]) => JSON.parse(text).kind === kind).map(([id]) => id)
+  assert.notEqual(after.rootId, before.rootId)
+  assert.notDeepEqual(ids(after, 'section'), ids(before, 'section'))
+  assert.deepEqual(ids(after, 'page'), ids(before, 'page'))
+  const restored = await decodeLibrary(after.rootId, async id => after.objects.get(id)!, codec)
+  assert.deepEqual(restored.sections, [{ ...section, title: '生活记录' }])
+  assert.deepEqual(restored.pages, library.pages)
+})
 test('moving a page changes directory objects while reusing the page content object', () => {
   let library = createLibrary(1000)
   const sectionId = uid()

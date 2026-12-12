@@ -1,19 +1,27 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { EditorView } from 'prosemirror-view'
 import { Controller, message, selection } from '../app/controller.ts'
 import { textBlock } from '../domain/commands.ts'
-import { ordered, pageText, titleOf, uid, visibleBlock } from '../domain/model.ts'
+import { ordered, pageText, titleOf, uid, visibleBlock, type Section } from '../domain/model.ts'
 import { format, setLink, type Format } from '../editor/Editor.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Icon } from './Icon.tsx'
 import { PageList } from './PageList.tsx'
+import { ContextMenu, menuAnchor, type MenuAnchor } from './ContextMenu.tsx'
 import { HomeStationShare } from './HomeStationShare.tsx'
 import { PublicationHistory } from './Publications.tsx'
 
-type Dialog = 'new-notebook' | 'new-section' | 'rename-page' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | 'share' | null
+type Dialog = 'new-notebook' | 'new-section' | 'rename-section' | 'rename-page' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | 'share' | null
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
-  useEffect(() => { ref.current!.showModal(); return () => ref.current?.close() }, [])
+  useLayoutEffect(() => {
+    const dialog = ref.current!
+    dialog.showModal()
+    const input = dialog.querySelector<HTMLInputElement>('form .field input')
+    input?.focus()
+    input?.select()
+    return () => dialog.close()
+  }, [])
   return <dialog ref={ref} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="modal-heading"><h2>{title}</h2><button className="icon-button" aria-label="关闭对话框" onClick={close}><Icon name="close" /></button></div>{children}
   </dialog>
@@ -31,6 +39,8 @@ export function App({ controller }: { controller: Controller }) {
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [selected, setSelected] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorView | null>(null), [destination, setDestination] = useState('')
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [sectionMenu, setSectionMenu] = useState<(MenuAnchor & { id: string }) | null>(null)
+  const menuSection = sectionMenu && sections.find(item => item.id === sectionMenu.id)
   const [sharingPage, setSharingPage] = useState<string | null>(null)
   const [mobilePages, setMobilePages] = useState(false), [online, setOnline] = useState(navigator.onLine)
   const file = useRef<HTMLInputElement>(null), backupFile = useRef<HTMLInputElement>(null)
@@ -64,6 +74,16 @@ export function App({ controller }: { controller: Controller }) {
   function renamePage(id: string) {
     const item = library.pages.find(page => page.id === id)
     if (item) { setRenaming(id); open('rename-page', item.title) }
+  }
+  function closeSectionMenu(restoreFocus = false) {
+    if (restoreFocus && sectionMenu?.trigger.isConnected) sectionMenu.trigger.focus()
+    setSectionMenu(null)
+  }
+  function renameSection(item: Section) {
+    if (disabled) return
+    closeSectionMenu(true)
+    setRenaming(item.id)
+    open('rename-section', item.title)
   }
   function sharePage(id: string) { setSharingPage(id); open('share') }
   function removePage(id: string) {
@@ -121,10 +141,32 @@ export function App({ controller }: { controller: Controller }) {
       </div></details>
     </header>
     <nav className="section-bar" aria-label="分区">
-      <div className="section-tabs">{sections.map((item, index) => <button className={`section-tab ${section?.id === item.id ? 'current' : ''}`} key={item.id} style={{ '--section-color': ['#8c75bd', '#78a49b', '#c5a273', '#a384a3'][index % 4] } as React.CSSProperties} aria-current={section?.id === item.id ? 'page' : undefined} onClick={() => { controller.select(undefined, item.id); setSearch('') }}><span />{item.title}</button>)}
+      <div className="section-tabs">{sections.map((item, index) => <button className={`section-tab ${section?.id === item.id ? 'current' : ''}`} key={item.id}
+        style={{ '--section-color': ['#8c75bd', '#78a49b', '#c5a273', '#a384a3'][index % 4] } as React.CSSProperties}
+        aria-current={section?.id === item.id ? 'page' : undefined} aria-haspopup="menu" aria-expanded={menuSection?.id === item.id} title={item.title}
+        onClick={() => { if (section?.id !== item.id) controller.select(undefined, item.id); setSearch('') }}
+        onDoubleClick={() => renameSection(item)}
+        onContextMenu={event => {
+          event.preventDefault()
+          setSectionMenu({ ...menuAnchor(event.currentTarget, event.clientX, event.clientY), id: item.id })
+        }}
+        onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey) return
+          if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+            event.preventDefault()
+            setSectionMenu({ ...menuAnchor(event.currentTarget), id: item.id })
+          } else if (!event.shiftKey && event.key === 'F2') {
+            event.preventDefault()
+            renameSection(item)
+          }
+        }}><span />{item.title}</button>)}
         <button className="add-section" disabled={disabled || !notebook} onClick={() => open('new-section')}><Icon name="plus" size={16} /><span>新分区</span></button></div>
       <span className="edition">{controller.remote ? 'BUCKYOS' : '仅本机'}</span>
     </nav>
+    {sectionMenu && menuSection && <ContextMenu label="分区操作" target={sectionMenu} close={closeSectionMenu}>
+      <button role="menuitem" tabIndex={-1} disabled={disabled} onClick={() => renameSection(menuSection)}>重命名<span aria-hidden="true">F2</span></button>
+      <button role="menuitem" tabIndex={-1} onClick={() => { closeSectionMenu(true); open('organize') }}>整理笔记本与分区</button>
+    </ContextMenu>}
     {readOnly && <div className="banner">此笔记库正在另一个窗口编辑，当前为只读。关闭该窗口后刷新即可编辑。<button onClick={() => location.reload()}>刷新</button></div>}
     {snapshot.error && <div className="banner error" role="alert">尚未保存：{snapshot.error}。请保留当前窗口，重试或导出备份。<button onClick={() => run(() => controller.flush())}>重试保存</button><button onClick={() => run(async () => download(await controller.backup()))}>导出备份</button></div>}
     {record.conflict && <div className="banner" role="alert">另一台设备修改了同一内容，两份笔记都已保留。<button disabled={disabled} onClick={() => run(() => controller.keepBoth())}>保留远端与本机副本</button></div>}
@@ -153,16 +195,43 @@ export function App({ controller }: { controller: Controller }) {
     </div>
     <input ref={file} data-testid="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden onChange={event => { if (event.target.files) run(() => images(event.target.files!)); event.target.value = '' }} />
     <input ref={backupFile} data-testid="backup-input" type="file" accept=".json,.binder.json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) run(() => controller.import(file)); event.target.value = '' }} />
-    {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', 'rename-page': '重命名页面', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步', share: '发布笔记快照' })[dialog]} close={() => setDialog(null)}>
+    {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', 'rename-section': '重命名分区', 'rename-page': '重命名页面', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步', share: '发布笔记快照' })[dialog]} close={() => setDialog(null)}>
       {dialog === 'share' && sharingPage && <HomeStationShare controller={controller} pageId={sharingPage} />}
       {dialog === 'history' && page && controller.publications && <PublicationHistory key={page.id} pageId={page.id} log={controller.publications} readOnly={readOnly} />}
       {notice && <p className="error-text" role="alert">{notice}</p>}
-      {(dialog === 'new-notebook' || dialog === 'new-section' || dialog === 'rename-page' || dialog === 'link') && <form onSubmit={event => { event.preventDefault(); run(() => {
-        if (dialog === 'link') setLink(editor, value.trim())
-        else if (dialog === 'rename-page' && renaming) controller.dispatch({ kind: 'rename', type: 'page', id: renaming, title: value.trim() })
-        else { const id = uid(); if (!value.trim()) throw new Error('请输入名称'); if (dialog === 'new-notebook') { controller.dispatch({ kind: 'notebook.add', id, title: value.trim() }); controller.select(undefined, undefined, id) } else if (notebook) { controller.dispatch({ kind: 'section.add', id, notebookId: notebook.id, title: value.trim() }); controller.select(undefined, id) } }
-        setDialog(null)
-      }) }}><label className="field">{dialog === 'link' ? '链接地址（留空移除链接）' : '名称'}<input autoFocus value={value} onChange={event => setValue(event.target.value)} placeholder={dialog === 'link' ? 'https://' : '例如：工作手记'} maxLength={dialog === 'rename-page' ? 10000 : 200} /></label><div className="modal-actions"><button type="button" onClick={() => setDialog(null)}>取消</button><button className="primary" type="submit" disabled={disabled}>确定</button></div></form>}
+      {(dialog === 'new-notebook' || dialog === 'new-section' || dialog === 'rename-section' || dialog === 'rename-page' || dialog === 'link') && <form onSubmit={event => {
+        event.preventDefault()
+        if (disabled) return
+        run(() => {
+          const title = value.trim()
+          if (dialog === 'link') setLink(editor, title)
+          else if (dialog === 'rename-page') {
+            if (renaming) controller.dispatch({ kind: 'rename', type: 'page', id: renaming, title })
+          } else if (!title) throw new Error('请输入名称')
+          else if (dialog === 'rename-section') {
+            const target = sections.find(item => item.id === renaming)
+            if (!target) throw new Error('该分区已移动或删除，请重新选择')
+            if (title !== target.title) controller.dispatch({ kind: 'rename', type: 'section', id: target.id, title })
+          } else if (dialog === 'new-notebook') {
+            const id = uid()
+            controller.dispatch({ kind: 'notebook.add', id, title })
+            controller.select(undefined, undefined, id)
+          } else if (notebook) {
+            const id = uid()
+            controller.dispatch({ kind: 'section.add', id, notebookId: notebook.id, title })
+            controller.select(undefined, id)
+          }
+          setDialog(null)
+        })
+      }}>
+        <label className="field">{dialog === 'link' ? '链接地址（留空移除链接）' : '名称'}
+          <input value={value} onChange={event => setValue(event.target.value)} placeholder={dialog === 'link' ? 'https://' : '例如：工作手记'} maxLength={dialog === 'rename-page' ? 10000 : 200} />
+        </label>
+        <div className="modal-actions">
+          <button type="button" onClick={() => setDialog(null)}>取消</button>
+          <button className="primary" type="submit" disabled={disabled || (dialog === 'rename-section' && !value.trim())}>确定</button>
+        </div>
+      </form>}
       {dialog === 'move-page' && page && <><p className="muted">移动保留页面内容、图片和历史。</p><label className="field">目标分区<select value={destination} onChange={event => setDestination(event.target.value)}>{movePageOptions}</select></label><div className="modal-actions"><button disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'page.move', id: page.id, sectionId: destination, beforeId: ordered(library.pages.filter(p => p.sectionId === destination && p.id !== page.id))[0]?.id }); controller.select(page.id); setDialog(null) })}>移到最前</button><button className="primary" disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'page.move', id: page.id, sectionId: destination }); controller.select(page.id); setDialog(null) })}>移到末尾</button></div></>}
       {dialog === 'history' && page && <><p className="muted">自动记录会合并中间状态。恢复前也会保留当前版本。</p><form className="inline-form" onSubmit={event => { event.preventDefault(); run(() => { controller.dispatch({ kind: 'history.save', pageId: page.id, label: value.trim() || '手动保存的版本' }); setValue('') }) }}><input aria-label="版本名称" placeholder="为当前版本命名" value={value} onChange={event => setValue(event.target.value)} /><button type="submit" disabled={disabled}>保存版本</button></form><div className="recovery-list">{library.history.filter(item => item.pageId === page.id).slice().sort((a, b) => b.savedAt - a.savedAt).map(item => <div className="recovery-row" key={item.id}><div><strong>{item.label || '自动历史'}</strong><time>{new Date(item.savedAt).toLocaleString('zh-CN')}</time><p>{item.page.title || pageText(item.page).slice(0, 120) || '空白页面'}</p></div><button disabled={disabled} onClick={() => run(() => { controller.dispatch({ kind: 'history.restore', id: item.id }); setDialog(null) })}>恢复</button></div>)}{!library.history.some(item => item.pageId === page.id) && <p className="muted">记录变化后，历史版本会出现在这里。</p>}</div></>}
       {dialog === 'trash' && <><p className="muted">删除的笔记保留在这里。原分区不存在时，可选择新的恢复位置。</p><label className="field">页面恢复位置<select value={destination} onChange={event => setDestination(event.target.value)}><option value="">原位置</option>{movePageOptions}</select></label><div className="recovery-list">{library.trash.slice().reverse().map(item => <div className="recovery-row" key={item.id}><div><strong>{item.title || '无标题页面'}</strong><time>{new Date(item.deletedAt).toLocaleString('zh-CN')} · {item.pages.length} 页</time></div><button disabled={disabled} onClick={() => run(() => controller.dispatch({ kind: 'trash.restore', id: item.id, sectionId: item.kind === 'page' && destination ? destination : undefined }))}>恢复</button><button className="icon-button danger" aria-label={`移除回收站条目 ${item.title}`} disabled={disabled} onClick={() => { if (window.confirm('从回收站移除此条目？已有历史版本仍可能保留内容；此操作不会立即清理远端空间。')) run(() => controller.dispatch({ kind: 'trash.purge', id: item.id })) }}><Icon name="trash" size={15} /></button></div>)}{!library.trash.length && <p className="muted">回收站是空的。</p>}</div></>}
