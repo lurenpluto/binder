@@ -1,6 +1,7 @@
 import { test, expect, type Page } from '@playwright/test'
 import { createLibrary } from '../../src/domain/model.ts'
 import { textBlock } from '../../src/domain/commands.ts'
+import { exportBackup } from '../../src/storage/backup.ts'
 
 async function start(page: Page) {
   await page.goto('/')
@@ -48,6 +49,40 @@ test('snapshot contains rich text and image pixels, freezes the page and offers 
   await download.saveAs(info.outputPath('snapshot.png'))
   await page.getByRole('button', { name: '关闭对话框' }).click()
   await expect(body.locator('strong')).toHaveCount(3)
+})
+test('the last two rows of a picture and page padding stay with the main snapshot', async ({ page }) => {
+  await start(page)
+  // At 2x, the picture ends at y=2564 and the page at y=2646. Mark the
+  // four pixels that used to be stranded on the second image.
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 629; canvas.height = 787
+    const ctx = canvas.getContext('2d')!
+    ctx.fillStyle = '#202838'; ctx.fillRect(0, 0, canvas.width, canvas.height)
+    ctx.fillStyle = '#f00'; ctx.fillRect(0, 785, canvas.width, 2)
+    return canvas.toDataURL().split(',')[1]
+  })
+  const picture = new Blob([Buffer.from(data, 'base64')], { type: 'image/png' })
+  const library = createLibrary(), note = library.pages[0]
+  note.title = '养成计划'
+  library.assets.poster = { id: 'poster', mime: picture.type, size: picture.size, name: 'poster.png' }
+  note.blocks = [
+    { ...textBlock(40, 160), width: 642, content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '笔记内容' }] }] } },
+    { id: 'image', kind: 'image', assetId: 'poster', alt: '插图', x: 40, y: 476, width: 631, height: 787 },
+  ]
+  const backup = await exportBackup(library, async () => picture)
+  await page.getByTestId('backup-input').setInputFiles({ name: 'poster.binder.json', mimeType: 'application/json', buffer: Buffer.from(await backup.arrayBuffer()) })
+  await page.getByRole('button', { name: note.title, exact: true }).click()
+  await page.getByRole('button', { name: '发布到 HomeStation', exact: true }).click()
+  const preview = page.locator('.snapshot-previews img')
+  await expect(preview.first()).toBeVisible()
+  const sizes = await preview.evaluateAll(images => Promise.all(images.map(async element => {
+    const image = element as HTMLImageElement
+    await image.decode()
+    return [image.naturalWidth, image.naturalHeight]
+  })))
+  expect(sizes).toEqual([[1444, 2646]])
+  const result = await pixels(page, 0)
+  expect(result.red).toBeGreaterThan(2000)
 })
 test('long text is measured past its saved height and all tiles contain content', async ({ page }) => {
   await start(page); await seed(page, 125)

@@ -20,12 +20,23 @@ function fixture(overrides: Partial<HomeStationAdapter> = {}) {
 }
 
 test('whole-page tiling covers every pixel in reading order and rejects oversized pages', () => {
-  const tiles = snapshotTiles(1800, 2600)
+  const tiles = snapshotTiles(1800, 3000)
   assert.equal(tiles.length, 6)
-  assert.equal(tiles.reduce((sum, tile) => sum + tile.width * tile.height, 0), 1800 * 2600)
-  assert.deepEqual(tiles.at(-1), { x: 1280, y: 2560, width: 520, height: 40 })
-  assert.throws(() => snapshotTiles(1281, 6400), /9 张/)
+  assert.equal(tiles.reduce((sum, tile) => sum + tile.width * tile.height, 0), 1800 * 3000)
+  assert.deepEqual(tiles.at(-1), { x: 1280, y: 2560, width: 520, height: 440 })
+  assert.throws(() => snapshotTiles(1441, 6400), /9 张/)
   assert.throws(() => snapshotTiles(Infinity, 1), /尺寸/)
+})
+test('short strips extend only the final row and column before applying the nine-image limit', () => {
+  assert.deepEqual(snapshotTiles(1440, 1281), [{ x: 0, y: 0, width: 1440, height: 1281 }])
+  assert.deepEqual(snapshotTiles(2600, 2700), [
+    { x: 0, y: 0, width: 1280, height: 1280 },
+    { x: 1280, y: 0, width: 1320, height: 1280 },
+    { x: 0, y: 1280, width: 1280, height: 1420 },
+    { x: 1280, y: 1280, width: 1320, height: 1420 },
+  ])
+  assert.equal(snapshotTiles(1281, 9 * 1280 + 160).length, 9)
+  assert.throws(() => snapshotTiles(1281, 9 * 1280 + 161), /9 张/)
 })
 test('preparing registers all attachments but opens and publishes nothing', async () => {
   const f = fixture(), source = images()
