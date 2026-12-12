@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { Modal } from './Modal.tsx'
 import type { EditorView } from 'prosemirror-view'
 import type { Node as PMNode } from 'prosemirror-model'
 import { Controller, message, selection } from '../app/controller.ts'
@@ -15,21 +16,6 @@ import { HomeStationShare } from './HomeStationShare.tsx'
 import { PublicationHistory } from './Publications.tsx'
 
 type Dialog = 'new-notebook' | 'new-section' | 'rename-section' | 'rename-page' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | 'share' | null
-function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  useLayoutEffect(() => {
-    const dialog = ref.current!
-    dialog.showModal()
-    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
-    const input = dialog.querySelector<HTMLInputElement>('form .field input')
-    input?.focus()
-    input?.select()
-    return () => dialog.close()
-  }, [])
-  return <dialog ref={ref} aria-label={title} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close() }}>
-    <div className="modal-heading"><h2>{title}</h2><button className="icon-button" aria-label="关闭对话框" onClick={close}><Icon name="close" /></button></div>{children}
-  </dialog>
-}
 function blockName(block: Block) { return block.kind === 'text' ? '文字框' : '图片' }
 function DeleteBlockDialog({ block, cancel, confirm }: { block: Block; cancel: () => void; confirm: () => void }) {
   const name = blockName(block)
@@ -171,7 +157,11 @@ export function App({ controller }: { controller: Controller }) {
       if (!(target instanceof HTMLElement) || !event.clipboardData || event.defaultPrevented) return
       const view = editor && !editor.isDestroyed && editor.dom.contains(target) ? editor : null
       if (view?.state.selection.$from.parent.type.spec.code) return
-      if (!view && target !== document.body && !target.matches('.canvas,.canvas-viewport,.blank-page')) return
+      // Chromium can dispatch paste at the nearest text (e.g. page date)
+      // even though the user clicked an empty part of the canvas.
+      const canvas = target.matches('.canvas,.canvas-viewport,.blank-page') ||
+        (document.activeElement === document.body && target.closest('.canvas-viewport'))
+      if (!view && target !== document.body && !canvas) return
       try {
         const table = clipboardTable(event.clipboardData)
         if (!table) return
@@ -197,6 +187,7 @@ export function App({ controller }: { controller: Controller }) {
     { action: 'undo', label: '撤销文字编辑', child: <Icon name="undo" /> }, { action: 'redo', label: '重做文字编辑', child: <Icon name="redo" /> },
   ]
   return <div className="app-shell" onPasteCapture={event => {
+    if (event.target instanceof Element && event.target.closest('dialog')) return
     const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
     if (files.length && page && !disabled && !dialog) { event.preventDefault(); run(() => images(files)) }
   }}>

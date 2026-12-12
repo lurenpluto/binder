@@ -9,8 +9,9 @@ import { schema } from './schema.ts'
 import { CellSelection, columnResizing, deleteCellSelection, goToNextCell, isInTable, tableEditing } from 'prosemirror-tables'
 import { CELL_WIDTH, clipboardText, exitTable, nextCell } from './tables.ts'
 import { TableMenu } from './TableMenu.tsx'
+import { TableConversion } from './TableConversion.tsx'
 import { menuAnchor, type MenuAnchor } from '../ui/ContextMenu.tsx'
-import { hasContent, same, type RichNode } from '../domain/model.ts'
+import { hasContent, type RichNode } from '../domain/model.ts'
 
 export type Format = 'bold' | 'italic' | 'underline' | 'paragraph' | 'heading' | 'list' | 'numbered' | 'undo' | 'redo'
 export function format(view: EditorView | null, action: Format): void {
@@ -44,6 +45,7 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus, restor
 }) {
   const host = useRef<HTMLDivElement>(null), editor = useRef<EditorView | null>(null)
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
+  const [converting, setConverting] = useState(false)
   const callbacks = useRef({ onChange, onFocus, readOnly }); callbacks.current = { onChange, onFocus, readOnly }
   useLayoutEffect(() => {
     const edits = history()
@@ -100,11 +102,23 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus, restor
       },
       handleDOMEvents: {
         focus: () => { callbacks.current.onFocus(view); return false },
+        mousedown: (view, event) => {
+          // Reopening the menu on a range must not become a triple click
+          // or move the browser caret into just one of the selected cells.
+          if (view.editable && event.button === 2 && (event.target as Element).closest('td,th')) {
+            event.preventDefault()
+            return true
+          }
+          return false
+        },
         contextmenu: (view, event) => {
           const cell = (event.target as HTMLElement).closest<HTMLElement>('td,th')
           if (!view.editable || !cell) return false
           event.preventDefault()
-          if (!cell.classList.contains('selectedCell') || !(view.state.selection instanceof CellSelection)) {
+          const { selection } = view.state
+          const inside = selection instanceof CellSelection ? cell.classList.contains('selectedCell')
+            : cell.contains(view.domAtPos(selection.from).node) && cell.contains(view.domAtPos(selection.to).node)
+          if (!inside) {
             const pos = view.posAtDOM(cell, 0)
             view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(pos))))
           }
@@ -141,12 +155,16 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus, restor
     view.setProps({ editable: () => !readOnly })
     // Local transactions already have their state and history. Only replace on
     // an external revision (remote sync, history restore), never an old save ack.
-    if (!view.composing && !same(view.state.doc.toJSON(), content)) {
-      view.updateState(EditorState.create({ schema, doc: schema.nodeFromJSON(content), plugins: view.state.plugins }))
+    if (!view.composing) {
+      // Older tables omit optional cell styles. Compare normalized nodes
+      // so a save acknowledgement doesn't reset the cursor or undo stack.
+      const doc = schema.nodeFromJSON(content)
+      if (!view.state.doc.eq(doc)) view.updateState(EditorState.create({ schema, doc, plugins: view.state.plugins }))
     }
   }, [content, readOnly])
   return <>
     <div ref={host} className="editor-host" />
-    {menu && editor.current && <TableMenu view={editor.current} target={menu} dismiss={() => setMenu(null)} />}
+    {menu && editor.current && <TableMenu view={editor.current} target={menu} dismiss={() => setMenu(null)} convert={() => setConverting(true)} />}
+    {converting && editor.current && <TableConversion view={editor.current} dismiss={() => setConverting(false)} />}
   </>
 }

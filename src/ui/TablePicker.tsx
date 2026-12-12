@@ -1,6 +1,11 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { EditorView } from 'prosemirror-view'
+import { isInTable } from 'prosemirror-tables'
+import { TableMenu } from '../editor/TableMenu.tsx'
+import { TableConversion } from '../editor/TableConversion.tsx'
+import { textSource } from '../editor/tables.ts'
+import { menuAnchor, type MenuAnchor } from './ContextMenu.tsx'
 import { MAX_TABLE_COLS, MAX_TABLE_ROWS } from '../domain/table.ts'
 import { Icon } from './Icon.tsx'
 
@@ -13,6 +18,8 @@ export function TablePicker({ editor, disabled, insert, onLeave }: {
 }) {
   const button = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null)
   const [target, setTarget] = useState<{ view: EditorView | null } | null>(null)
+  const [menu, setMenu] = useState<{ view: EditorView; anchor: MenuAnchor } | null>(null)
+  const [convert, setConvert] = useState<EditorView | null>(null)
   const [rows, setRows] = useState('2'), [cols, setCols] = useState('3')
   const choose = (row: number, col: number) => { setRows(String(row)); setCols(String(col)) }
   function close(restore = false) {
@@ -55,6 +62,8 @@ export function TablePicker({ editor, disabled, insert, onLeave }: {
   }, [target])
   // Keep an empty, focused text block alive while choosing the table size.
   const container = target?.view?.dom.closest('article') ?? document.body
+  const active = target?.view && !target.view.isDestroyed ? target.view : null
+  const inTable = active && isInTable(active.state)
   return <>
     <button ref={button} disabled={disabled} aria-label="表格" title="插入表格" aria-expanded={!!target} aria-haspopup="dialog"
       onMouseDown={event => event.preventDefault()} onClick={() => {
@@ -87,6 +96,18 @@ export function TablePicker({ editor, disabled, insert, onLeave }: {
         <label>行<input type="number" min={1} max={MAX_TABLE_ROWS} required value={rows} onChange={event => setRows(event.target.value)} /></label>
         <button type="submit" className="primary">插入</button>
       </form>
+      <div className="picker-actions">
+        {inTable && <button onClick={() => {
+          close(true)
+          setMenu({ view: active, anchor: menuAnchor(button.current!) })
+        }}>表格排版</button>}
+        <button disabled={!active || (!inTable && !textSource(active))}
+          title={inTable ? '转换整张表格' : '选择文字或把光标放在普通段落中'}
+          onClick={() => { close(true); setConvert(active) }}>{inTable ? '表格转文字' : '文字转表格'}</button>
+      </div>
     </div>, container)}
+    {menu && createPortal(<TableMenu view={menu.view} target={menu.anchor} dismiss={() => setMenu(null)}
+      convert={() => setConvert(menu.view)} />, document.body)}
+    {convert && <TableConversion view={convert} dismiss={() => setConvert(null)} />}
   </>
 }

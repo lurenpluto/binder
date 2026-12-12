@@ -236,6 +236,184 @@ test('keyboard range paste can be undone and redone, and a second window is read
   await expect(second.locator('td')).toHaveText(['材料', '进度', '材料', '进度'])
 })
 
+test('whole rows and columns keep selection through multiple formats, undo and reload', async ({ page }) => {
+  await paste(page, '角色\t目标\t状态\n女皇\t90级\t已完成\n达妮卡\t80级\t进行中')
+  const cells = page.locator('td,th'), selected = page.locator('.selectedCell')
+  await action(page, 5, '切换首行表头')
+  await action(page, 4, '切换首列表头')
+  await expect(page.locator('th')).toHaveText(['角色', '目标', '状态', '女皇', '达妮卡'])
+  await action(page, 8, '切换首行表头')
+  await expect(page.locator('th')).toHaveText(['角色', '女皇', '达妮卡'])
+  await action(page, 1, '选择整列')
+  await expect(selected).toHaveText(['目标', '90级', '80级'])
+  await action(page, 1, '浅黄底色')
+  await action(page, 1, '水平居中')
+  await action(page, 4, '垂直居中')
+  await expect(selected).toHaveCount(3)
+  for (const i of [1, 4, 7]) {
+    await expect(cells.nth(i)).toHaveCSS('background-color', 'rgb(255, 242, 174)')
+    await expect(cells.nth(i)).toHaveCSS('text-align', 'center')
+    await expect(cells.nth(i)).toHaveCSS('vertical-align', 'middle')
+  }
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(cells.nth(7)).toHaveCSS('vertical-align', 'top')
+  await expect(cells.nth(7)).toHaveCSS('text-align', 'center')
+  await page.keyboard.press('ControlOrMeta+Shift+z')
+  await action(page, 5, '选择整行')
+  await expect(selected).toHaveText(['女皇', '90级', '已完成'])
+  await action(page, 4, '浅黄底色')
+  await expect(cells.nth(3)).toHaveCSS('background-color', 'rgb(255, 242, 174)')
+  await action(page, 3, '清除底色')
+  await expect(cells.nth(4)).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await save(page)
+  await page.reload()
+  await expect(cells.nth(7)).toHaveCSS('vertical-align', 'middle')
+  await expect(cells.nth(7)).toHaveCSS('background-color', 'rgb(255, 242, 174)')
+  await expect(cells.nth(4)).toHaveCSS('text-align', 'center')
+  await expect(page.locator('th')).toHaveCount(3)
+  await cells.first().click()
+  await picker(page).click()
+  await page.getByRole('button', { name: '表格排版' }).click()
+  await page.getByRole('menuitem', { name: '选择表格' }).click()
+  await expect(selected).toHaveCount(9)
+})
+
+test('row selection includes a crossing span and splitting preserves cell formatting', async ({ page }) => {
+  await paste(page, '表格', '<table><tr><td>A</td><td rowspan="2" style="text-align:right;background-color:#ffe4c7">B</td><td>C</td></tr>' +
+    '<tr><td>D</td><td>E</td></tr><tr><td>F</td><td>G</td><td>H</td></tr></table>')
+  const cells = page.locator('td')
+  await action(page, 3, '选择整行')
+  await expect(page.locator('.selectedCell')).toHaveText(['A', 'B', 'C', 'D', 'E'])
+  await cells.nth(1).click()
+  await action(page, 1, '拆分单元格')
+  await expect(cells).toHaveCount(9)
+  for (const i of [1, 4]) {
+    await expect(cells.nth(i)).toHaveCSS('background-color', 'rgb(255, 228, 199)')
+    await expect(cells.nth(i)).toHaveCSS('text-align', 'right')
+  }
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(cells.nth(1)).toHaveAttribute('rowspan', '2')
+})
+
+test('cell style, merged text and column spacing survive HTML copy and conversion undo', async ({ page }) => {
+  await paste(page, '一\t二\t三\n四\t五\t六')
+  const cells = page.locator('td,th')
+  await cells.first().click()
+  await cells.nth(1).click({ modifiers: ['Shift'] })
+  await action(page, 0, '浅蓝底色')
+  await action(page, 1, '合并单元格')
+  await action(page, 0, '右对齐')
+  await expect(cells.first()).toHaveAttribute('colspan', '2')
+  await expect(cells.first()).toHaveCSS('text-align', 'right')
+  await action(page, 0, '选择表格')
+  await page.keyboard.press('ControlOrMeta+c')
+  await page.getByTestId('canvas').click({ position: { x: 820, y: 200 } })
+  await page.keyboard.press('ControlOrMeta+v')
+  await expect(page.locator('.ProseMirror table')).toHaveCount(2)
+  const copy = page.locator('.ProseMirror').last(), merged = copy.locator('td').first()
+  await expect(merged).toHaveCSS('background-color', 'rgb(216, 234, 255)')
+  await expect(merged).toHaveCSS('text-align', 'right')
+  await action(page, 5, '表格转文字')
+  const dialog = page.getByRole('dialog', { name: '表格转文字' })
+  await dialog.getByLabel('列分隔符').selectOption(',')
+  await expect(dialog.locator('pre')).toHaveText('"一\n二",,三\n四,五,六')
+  await dialog.getByRole('button', { name: '转换', exact: true }).click()
+  await expect(copy.locator(':scope > p')).toHaveCount(2)
+  await expect(copy.locator('table')).toHaveCount(0)
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(merged).toHaveAttribute('colspan', '2')
+  await expect(merged).toHaveCSS('background-color', 'rgb(216, 234, 255)')
+})
+
+test('text conversion previews selected paragraphs, headers, quoted fields, and round-trips TSV', async ({ page }) => {
+  await page.getByRole('button', { name: '开始记录' }).click()
+  const editor = page.locator('.ProseMirror')
+  await page.keyboard.insertText('前文')
+  for (const line of ['角色，进度，备注', '女皇，75%，"一，二"', '达妮卡，001', '后文']) {
+    await page.keyboard.press('Enter')
+    await page.keyboard.insertText(line)
+  }
+  const paragraphs = editor.locator(':scope > p')
+  await editor.evaluate(element => {
+    const p = element.querySelectorAll('p')
+    document.getSelection()!.setBaseAndExtent(p[1].firstChild!, 0, p[3].firstChild!, p[3].textContent!.length)
+  })
+  await picker(page).click()
+  await page.getByRole('button', { name: '文字转表格' }).click()
+  const dialog = page.getByRole('dialog', { name: '文字转表格' })
+  await expect(dialog.getByLabel('列分隔符')).toHaveValue('，')
+  await dialog.getByLabel('首行作为表头').check()
+  await expect(dialog.locator('td')).toHaveText(['女皇', '75%', '一，二', '达妮卡', '001', ''])
+  await dialog.getByRole('button', { name: '转换', exact: true }).click()
+  await expect(editor.locator('th')).toHaveText(['角色', '进度', '备注'])
+  await expect(paragraphs).toHaveText(['前文', '后文'])
+  await action(page, 4, '表格转文字')
+  await page.getByRole('button', { name: '转换', exact: true }).click()
+  await expect(paragraphs).toHaveText(['前文', '角色\t进度\t备注', '女皇\t75%\t一，二', '达妮卡\t001\t', '后文'])
+  await picker(page).click()
+  await page.getByRole('button', { name: '文字转表格' }).click()
+  await dialog.getByRole('button', { name: '转换', exact: true }).click()
+  await expect(editor.locator('td')).toHaveText(['角色', '进度', '备注', '女皇', '75%', '一，二', '达妮卡', '001', ''])
+  await expect(paragraphs).toHaveText(['前文', '后文'])
+})
+
+test('conversion rejects oversized text, cancels safely and converts just the current paragraph', async ({ page }) => {
+  await page.getByRole('button', { name: '开始记录' }).click()
+  const editor = page.locator('.ProseMirror')
+  await editor.fill('x,'.repeat(32))
+  await picker(page).click()
+  await page.getByRole('button', { name: '文字转表格' }).click()
+  const dialog = page.getByRole('dialog', { name: '文字转表格' })
+  await expect(dialog.getByRole('alert')).toContainText('32 列')
+  await expect(dialog.getByRole('button', { name: '转换', exact: true })).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await expect(editor).toHaveText('x,'.repeat(32))
+  await editor.fill('正文')
+  await editor.press('End')
+  await editor.press('Enter')
+  await page.keyboard.insertText('A B C')
+  await picker(page).click()
+  await page.getByRole('button', { name: '文字转表格' }).click()
+  await dialog.getByLabel('列分隔符').selectOption({ label: '空格' })
+  await dialog.getByRole('button', { name: '转换', exact: true }).click()
+  await expect(editor.locator('td')).toHaveText(['A', 'B', 'C'])
+  await expect(editor.locator(':scope > p')).toHaveText('正文')
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(editor.locator(':scope > p')).toHaveText(['正文', 'A B C'])
+})
+
+test('HomeStation snapshot renders the chosen fill and right-aligned text', async ({ page }) => {
+  await paste(page, 'X\t')
+  await action(page, 0, '浅黄底色')
+  await action(page, 0, '右对齐')
+  await page.getByRole('button', { name: '发布到 HomeStation', exact: true }).click()
+  const preview = page.locator('.snapshot-previews img')
+  await expect(preview).toHaveCount(1)
+  const result = await preview.evaluate(async el => {
+    const image = el as HTMLImageElement
+    await image.decode()
+    const canvas = document.createElement('canvas')
+    canvas.width = image.naturalWidth
+    canvas.height = image.naturalHeight
+    const ctx = canvas.getContext('2d')!
+    ctx.drawImage(image, 0, 0)
+    // At 2x the first cell covers x=138..532, below the title.
+    const rgba = ctx.getImageData(138, 408, 394, 70).data
+    let yellow = 0, right = 0, left = 0
+    for (let i = 0; i < rgba.length; i += 4) {
+      if (rgba[i] === 255 && rgba[i + 1] === 242 && rgba[i + 2] === 174) yellow++
+      if (rgba[i] < 140 && rgba[i + 3] === 255) {
+        if (i / 4 % 394 > 320) right++
+        else left++
+      }
+    }
+    return { yellow, left, right }
+  })
+  expect(result.yellow).toBeGreaterThan(15000)
+  expect(result.right).toBeGreaterThan(30)
+  expect(result.left).toBe(0)
+})
+
 test('HomeStation preview includes the last column beyond the editor scroll area', async ({ page }) => {
   await paste(page, '\t'.repeat(17) + 'END')
   const wrapper = page.locator('.tableWrapper')

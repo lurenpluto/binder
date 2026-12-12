@@ -150,6 +150,7 @@ try {
   library = applyCommand(library, { kind: 'section.add', id: sectionId, notebookId: library.notebooks[0].id, title: '第二分区' })
   library = applyCommand(library, { kind: 'block.set', pageId: page.id, block: textBlock() })
   const table = createTable(2, 2, [['角色', '进度'], ['测试', '75%']]).toJSON()
+  table.content[0].content[0].attrs = { ...table.content[0].content[0].attrs, background: '#fff2ae', align: 'center', verticalAlign: 'middle' }
   library = applyCommand(library, { kind: 'block.set', pageId: page.id, block: {
     ...textBlock(600, 160), content: { type: 'doc', content: [table] },
   } })

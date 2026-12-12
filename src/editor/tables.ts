@@ -1,5 +1,5 @@
 import { DOMParser, Fragment, Slice, type Node as PMNode } from 'prosemirror-model'
-import { Selection, TextSelection, type Command, type EditorState } from 'prosemirror-state'
+import { Selection, TextSelection, type Command } from 'prosemirror-state'
 import type { EditorView } from 'prosemirror-view'
 import { closeHistory } from 'prosemirror-history'
 import {
@@ -17,19 +17,20 @@ function paragraph(value: string) {
   return schema.nodes.paragraph.create(null, content)
 }
 
-export function createTable(rows: number, cols: number, values?: string[][]): PMNode {
+export function createTable(rows: number, cols: number, values?: string[][], header = false): PMNode {
   checkTableSize(rows, cols)
   return schema.nodes.table.create(null, Array.from({ length: rows }, (_, y) =>
     schema.nodes.table_row.create(null, Array.from({ length: cols }, (_, x) =>
-      schema.nodes.table_cell.create(null, paragraph(values?.[y]?.[x] ?? ''))))))
+      (header && !y ? schema.nodes.table_header : schema.nodes.table_cell).create(null, paragraph(values?.[y]?.[x] ?? ''))))))
 }
 
 // Insert at the cursor, splitting a paragraph when necessary. Inside an
 // existing table the toolbar inserts a sibling, never a nested table.
-export function insertTable(view: EditorView, table: PMNode) {
+export function insertTable(view: EditorView, table: PMNode, replace?: Selection) {
   const { state } = view
   const parent = findTable(state.selection.$from)
   const tr = closeHistory(state.tr)
+  if (replace) tr.setSelection(replace)
   if (parent) tr.insert(parent.pos + parent.node.nodeSize, table)
   else tr.replaceSelectionWith(table, false)
   let at: number | undefined
@@ -66,10 +67,11 @@ export const exitTable: Command = (state, dispatch) => {
 }
 
 // Spreadsheets quote fields containing tabs, line breaks or double quotes.
-export function parseTsv(text: string): string[][] {
+export function parseDelimited(text: string, separator: string, trimFinalLine = false): string[][] {
   const rows: string[][] = []
   let row: string[] = [], field = '', quoted = false
-  const input = text.replace(/\r\n?/g, '\n').replace(/\n$/, '')
+  let input = text.replace(/\r\n?/g, '\n')
+  if (trimFinalLine) input = input.replace(/\n$/, '')
   for (let i = 0; i < input.length; i++) {
     const ch = input[i]
     if (quoted) {
@@ -77,7 +79,7 @@ export function parseTsv(text: string): string[][] {
       else if (input[i + 1] === '"') { field += '"'; i++ }
       else quoted = false
     } else if (ch === '"' && !field) quoted = true
-    else if (ch === '\t' || ch === '\n') {
+    else if (ch === separator || ch === '\n') {
       row.push(field); field = ''
       checkTableSize(rows.length + 1, row.length)
       if (ch === '\n') { rows.push(row); row = [] }
@@ -88,6 +90,7 @@ export function parseTsv(text: string): string[][] {
   checkTableSize(rows.length, row.length)
   return rows
 }
+export function parseTsv(text: string) { return parseDelimited(text, '\t', true) }
 
 // Return null for ordinary prose. HTML takes precedence over an accompanying
 // screenshot, retaining the displayed values in BuckyOS typed tables too.
@@ -151,21 +154,56 @@ export function pasteTable(view: EditorView, table: PMNode, event: ClipboardEven
 
 export function clipboardText(slice: Slice, view: EditorView): string {
   if (!(view.state.selection instanceof CellSelection)) return slice.content.textBetween(0, slice.content.size, '\n\n')
-  return selectedText(view.state)
+  const rect = selectedRect(view.state)
+  return delimitedLines(tableValues(rect.table, rect), '\t').join('\n')
 }
 
-function selectedText(state: EditorState): string {
-  const { table, map, top, bottom, left, right } = selectedRect(state)
-  const lines: string[] = []
+export function tableValues(table: PMNode, bounds?: { top: number; bottom: number; left: number; right: number }) {
+  const map = TableMap.get(table)
+  const { top, bottom, left, right } = bounds ?? { top: 0, bottom: map.height, left: 0, right: map.width }
+  const rows: string[][] = []
   for (let y = top; y < bottom; y++) {
     const row: string[] = []
     for (let x = left; x < right; x++) {
-      const offset = map.map[y * map.width + x]
-      const rect = map.findCell(offset), cell = table.nodeAt(offset)!
-      const text = rect.top === y && rect.left === x ? cell.textBetween(0, cell.content.size, '\n', '\n') : ''
-      row.push(/[\t"\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text)
+      const i = y * map.width + x, offset = map.map[i]
+      // A merged cell contributes its text once, in its top left slot.
+      if ((x && map.map[i - 1] === offset) || (y && map.map[i - map.width] === offset)) row.push('')
+      else {
+        const cell = table.nodeAt(offset)!
+        row.push(cell.textBetween(0, cell.content.size, '\n', '\n'))
+      }
     }
-    lines.push(row.join('\t'))
+    rows.push(row)
   }
-  return lines.join('\n')
+  return rows
+}
+
+export function delimitedLines(rows: string[][], separator: string) {
+  return rows.map(row => row.map(text => text.includes(separator) || /["\n]/.test(text)
+    ? '"' + text.replaceAll('"', '""') + '"' : text).join(separator))
+}
+
+// Use only the selected paragraphs, or the current paragraph for a caret.
+// Reject mixed selections rather than silently discarding tables or lists.
+export function textSource(view: EditorView) {
+  const { doc, selection } = view.state
+  const { empty, $from } = selection
+  const range = empty && $from.parent.isTextblock
+    ? TextSelection.create(doc, $from.start(), $from.end()) : selection
+  let valid = true
+  doc.nodesBetween(range.from, range.to, node => {
+    if (node.isBlock && node.type !== schema.nodes.paragraph) valid = false
+  })
+  const text = doc.textBetween(range.from, range.to, '\n', '\n')
+  return valid && text.trim() ? { text, range } : null
+}
+
+export function tableToText(view: EditorView, lines: string[]) {
+  const table = findTable(view.state.selection.$from)
+  if (!table || !lines.some(line => line.trim())) throw new Error('没有可转换的表格内容')
+  const paragraphs = Fragment.fromArray(lines.map(paragraph))
+  const tr = closeHistory(view.state.tr).replaceWith(table.pos, table.pos + table.node.nodeSize, paragraphs)
+  tr.setSelection(TextSelection.create(tr.doc, table.pos + 1, table.pos + paragraphs.size - 1))
+  view.dispatch(tr.scrollIntoView())
+  view.focus()
 }

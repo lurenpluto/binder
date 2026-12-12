@@ -1,4 +1,10 @@
 const paths: Record<string, string> = {
+  'align-left': 'M4 5h16M4 10h10M4 15h16M4 20h10',
+  'align-center': 'M4 5h16M7 10h10M4 15h16M7 20h10',
+  'align-right': 'M4 5h16M10 10h10M4 15h16M10 20h10',
+  'align-top': 'M3 4h18M12 20V8m-5 5 5-5 5 5',
+  'align-middle': 'M3 12h18M12 2v6m-3-3 3 3 3-3M12 22v-6m-3 3 3-3 3 3',
+  'align-bottom': 'M3 20h18M12 4v12m-5-5 5 5 5-5',
   table: 'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 9h18M3 14h18M9 9v11M15 9v11',
   plus: 'M12 5v14M5 12h14', search: 'm20 20-5-5M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
   text: 'M5 5h14M12 5v15M8 20h8M5 5v3M19 5v3', image: 'M4 4h16v16H4zM4 16l5-6 5 6 3-3 3 4M16 8h.01',

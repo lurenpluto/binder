@@ -6,7 +6,7 @@ export function menuAnchor(trigger: HTMLElement, x?: number, y?: number): MenuAn
   return { x: x ?? bounds.left + 16, y: y ?? bounds.bottom, trigger }
 }
 
-export function ContextMenu({ label, target, close, children }: { label: string; target: MenuAnchor; close: (restoreFocus?: boolean) => void; children: ReactNode }) {
+export function ContextMenu({ label, target, close, children, className = '' }: { label: string; target: MenuAnchor; close: (restoreFocus?: boolean) => void; children: ReactNode; className?: string }) {
   const ref = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const menu = ref.current!, bounds = menu.getBoundingClientRect()
@@ -30,13 +30,13 @@ export function ContextMenu({ label, target, close, children }: { label: string;
   }, [close])
   function key(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); close(true); return }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End', 'ArrowLeft', 'ArrowRight'].includes(event.key)) return
     event.preventDefault()
     const buttons = [...ref.current!.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')]
     const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
-    const index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+    const index = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (current + (event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length
     buttons[index]?.focus()
   }
-  return <div ref={ref} className="page-context-menu" role="menu" aria-label={label} tabIndex={-1} style={{ left: target.x, top: target.y }} onKeyDown={key}
+  return <div ref={ref} className={`page-context-menu ${className}`} role="menu" aria-label={label} tabIndex={-1} style={{ left: target.x, top: target.y }} onKeyDown={key}
     onContextMenu={event => event.preventDefault()} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) close() }}>{children}</div>
 }
