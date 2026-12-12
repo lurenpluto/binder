@@ -1,7 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { message, type Controller } from '../app/controller.ts'
 import { same, titleOf } from '../domain/model.ts'
-import { pageSnapshot } from '../sharing/snapshot.ts'
 import { composePath, MAX_POST_INTRO, type PreparedShare, type HomeStationPort, type SnapshotImage } from '../sharing/homestation.ts'
 import { PublicationCard } from './Publications.tsx'
 
@@ -39,6 +38,7 @@ export function HomeStationShare({ controller, pageId }: { controller: Controlle
       const page = structuredClone(source)
       port.current = controller.createHomeStationShare?.(page, library.assets) ?? null
       setIntro([...titleOf(page)].slice(0, 80).join(''))
+      const { pageSnapshot } = await import('../sharing/snapshot.ts')
       const rendered = await pageSnapshot(page, id => controller.image(id), abort.signal)
       abort.signal.throwIfAborted()
       ownedUrls = rendered.map(image => URL.createObjectURL(image.blob))

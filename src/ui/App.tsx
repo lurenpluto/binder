@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import type { EditorView } from 'prosemirror-view'
 import { Controller, message, selection } from '../app/controller.ts'
 import { textBlock } from '../domain/commands.ts'
-import { ordered, pageText, titleOf, uid } from '../domain/model.ts'
+import { ordered, pageText, titleOf, uid, visibleBlock } from '../domain/model.ts'
 import { format, setLink, type Format } from '../editor/Editor.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Icon } from './Icon.tsx'
@@ -74,14 +74,14 @@ export function App({ controller }: { controller: Controller }) {
   function addText(x?: number, y?: number) {
     if (!page) return
     const position = controller.getSnapshot().view.positions[page.id]
-    const block = textBlock(x ?? (position?.x ?? 0) + 56, y ?? Math.max(180, (position?.y ?? 0) + 180, ...page.blocks.map(block => block.y + (blockHeights[block.id] ?? block.height + 20) + 60)))
-    controller.dispatch({ kind: 'block.set', pageId: page.id, block }); setSelected(block.id)
+    const block = textBlock(x ?? (position?.x ?? 0) + 56, y ?? Math.max(180, (position?.y ?? 0) + 180, ...page.blocks.filter(visibleBlock).map(block => block.y + (blockHeights[block.id] ?? block.height + 20) + 60)))
+    setSelected(block.id); controller.beginText(page.id, block)
   }
   async function images(files: FileList | File[]) {
     if (!page || readOnly) return
     const pageId = page.id, position = controller.getSnapshot().view.positions[pageId]
     for (const image of Array.from(files)) {
-      const blocks = controller.getSnapshot().library.pages.find(item => item.id === pageId)?.blocks ?? []
+      const blocks = controller.getSnapshot().library.pages.find(item => item.id === pageId)?.blocks.filter(visibleBlock) ?? []
       await controller.addImage(pageId, image, (position?.x ?? 0) + 56, Math.max(180, (position?.y ?? 0) + 180, ...blocks.map(block => block.y + (blockHeights[block.id] ?? block.height + 20) + 60)))
     }
   }
@@ -140,7 +140,7 @@ export function App({ controller }: { controller: Controller }) {
           <button className="mobile-pages-toggle" aria-label="切换页面列表" onClick={() => setMobilePages(!mobilePages)}><Icon name="list" /></button>
         </div>
         {page ? <Canvas key={page.id} page={page} controller={controller} readOnly={readOnly} onEditor={setEditor} addText={addText} selected={selected} setSelected={setSelected} blockHeights={blockHeights} onMeasure={measureBlock} /> : <div className="empty-library"><Icon name="book" size={42} /><h2>{notebook ? '给想法留一页位置' : '建立你的第一本笔记'}</h2><p>{section ? '添加页面，开始自由记录。' : '用分区整理不同主题，让记录慢慢积累。'}</p><button className="primary" disabled={disabled} onClick={() => notebook ? section ? addPage() : open('new-section') : open('new-notebook')}><Icon name="plus" />{notebook ? section ? '添加页面' : '新建分区' : '新建笔记本'}</button></div>}
-        <footer className="note-footer"><span>{notebook?.title ?? 'Binder'}{section && <><Icon name="arrow" size={12} />{section.title}</>}</span><span>{page ? `${page.blocks.length} 个内容块` : ''}<span className="footer-tip">双击空白处添加文字</span></span></footer>
+        <footer className="note-footer"><span>{notebook?.title ?? 'Binder'}{section && <><Icon name="arrow" size={12} />{section.title}</>}</span><span>{page ? `${page.blocks.filter(visibleBlock).length} 个内容块` : ''}<span className="footer-tip">双击空白处添加文字</span></span></footer>
       </main>
       <aside className={`page-rail ${mobilePages ? 'mobile-open' : ''}`} aria-label="页面列表">
         <div className="rail-heading"><h2><span className="rail-title">{query ? '搜索结果' : section?.title ?? '页面'}</span><span className="rail-count">{shownPages.length}</span></h2><button className="icon-button" title="添加页面" aria-label="添加页面" disabled={disabled || !section} onClick={addPage}><Icon name="plus" /></button></div>

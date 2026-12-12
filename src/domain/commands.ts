@@ -1,4 +1,4 @@
-import { emptyText, ordered, same, titleOf, uid, validateLibrary, type Asset, type Block, type HistoryEntry, type Library, type Page } from './model.ts'
+import { emptyText, ordered, same, titleOf, uid, validateLibrary, type Asset, type Block, type HistoryEntry, type Library, type Page, type TextBlock } from './model.ts'
 
 export type Command =
   | { kind: 'notebook.add'; id: string; title: string; color?: string }
@@ -9,7 +9,7 @@ export type Command =
   | { kind: 'section.move'; id: string; notebookId: string; beforeId?: string }
   | { kind: 'notebook.move'; id: string; beforeId?: string }
   | { kind: 'block.patch'; pageId: string; blockId: string; patch: Partial<Omit<Block, 'id' | 'kind'>> & { content?: import('./model.ts').RichNode } }
-  | { kind: 'block.set'; pageId: string; block: Block }
+  | { kind: 'block.set'; pageId: string; block: Block; index?: number }
   | { kind: 'block.delete'; pageId: string; blockId: string }
   | { kind: 'asset.add'; asset: Asset }
   | { kind: 'delete'; type: 'notebook' | 'section' | 'page'; id: string }
@@ -89,7 +89,8 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
       const index = item.blocks.findIndex(b => b.id === command.block.id)
       if (index >= 0 && same(item.blocks[index], command.block)) return source
       checkpoint(library, item, now, '', false, makeId)
-      if (index < 0) item.blocks.push(command.block); else item.blocks[index] = command.block
+      if (index < 0) item.blocks.splice(command.index ?? item.blocks.length, 0, command.block)
+      else item.blocks[index] = command.block
       item.modifiedAt = now; break
     }
     case 'block.delete': {
@@ -137,6 +138,6 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
   return library
 }
 
-export function textBlock(x = 80, y = 80): Block {
+export function textBlock(x = 80, y = 80): TextBlock {
   return { id: uid(), kind: 'text', x, y, width: 420, height: 140, content: emptyText() }
 }

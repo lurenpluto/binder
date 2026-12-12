@@ -64,6 +64,24 @@ test('oversized pages fail explicitly without generating a cropped partial share
   await expect(page.getByRole('button', { name: '准备发布到 HomeStation' })).toBeDisabled()
 })
 
+test('legacy empty frames affect neither placement nor snapshots and a standalone rule remains visible', async ({ page }) => {
+  await start(page)
+  const library = createLibrary()
+  library.pages[0].title = '旧版空框'
+  library.pages[0].blocks = [textBlock(80, 15000), {
+    ...textBlock(56, 180), content: { type: 'doc', content: [{ type: 'horizontal_rule' }] },
+  }]
+  await page.getByTestId('backup-input').setInputFiles({ name: 'empty.binder.json', mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify({ format: 'binder-backup', version: 1, exportedAt: new Date().toISOString(), library, images: [] })) })
+  await page.getByRole('button', { name: '旧版空框', exact: true }).click()
+  await expect(page.locator('.content-block')).toHaveCount(1)
+  await expect(page.locator('.ProseMirror hr')).toBeVisible()
+  await page.getByRole('button', { name: '文字框', exact: true }).click()
+  expect(await page.locator('.content-block').last().evaluate(element => element.offsetTop)).toBeLessThan(500)
+  await page.getByRole('button', { name: '发布到 HomeStation' }).click()
+  await expect(page.locator('.snapshot-previews img')).toHaveCount(1)
+})
+
 test('missing image fails the complete snapshot instead of sharing partial text', async ({ page }) => {
   await start(page); await seed(page, 1)
   const data = await page.evaluate(() => {

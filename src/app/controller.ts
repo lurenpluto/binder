@@ -1,5 +1,5 @@
 import { applyCommand, type Command } from '../domain/commands.ts'
-import { assetIds, createLibrary, ordered, same, uid, type Asset, type Library, type Page } from '../domain/model.ts'
+import { assetIds, createLibrary, hasContent, ordered, same, uid, type Asset, type Library, type Page, type TextBlock } from '../domain/model.ts'
 import type { HomeStationPort } from '../sharing/homestation.ts'
 import type { PublicationLog } from '../storage/publications.ts'
 import { appendLibrary } from '../domain/recovery.ts'
@@ -9,7 +9,8 @@ import { SyncCoordinator, type LocalRecord, type RemoteRepository, type SyncEven
 
 export interface Remote extends RemoteRepository { image(asset: Asset): Promise<Blob> }
 export interface PageCopy { page: Pick<Page, 'title' | 'blocks'>; assets: { asset: Asset; bytes: Blob }[] }
-export interface Snapshot { library: Library; record: LocalRecord; view: ViewState; saving: boolean; error: string | null; sync: SyncEvent['kind']; syncError: string | null; readOnly: boolean }
+interface EmptyTextDraft { pageId: string; block: TextBlock; index: number }
+export interface Snapshot { library: Library; record: LocalRecord; view: ViewState; saving: boolean; error: string | null; sync: SyncEvent['kind']; syncError: string | null; readOnly: boolean; emptyText?: EmptyTextDraft }
 interface Mutation { id: string; commands: Command[]; assets: { id: string; bytes: Blob }[]; now: number }
 function applyMutation(library: Library, mutation: Mutation): Library {
   // Optimistic rendering and durable replay must create the same recovery IDs.
@@ -24,6 +25,7 @@ export class Controller {
   readonly label: string
   private record: LocalRecord
   private view: ViewState
+  private emptyText?: EmptyTextDraft
   private queue: Mutation[] = []
   private listeners = new Set<() => void>()
   private saving: Promise<void> | null = null
@@ -81,7 +83,7 @@ export class Controller {
     let library = this.record.library
     try { for (const mutation of this.queue) library = applyMutation(library, mutation) }
     catch (error) { this.error = message(error); library = this.snapshot.library }
-    this.snapshot = { library, record: this.record, view: this.view, saving: this.queue.length > 0, error: this.error, sync: this.syncState, syncError: this.syncError, readOnly: this.readOnly }
+    this.snapshot = { library, record: this.record, view: this.view, saving: this.queue.length > 0, error: this.error, sync: this.syncState, syncError: this.syncError, readOnly: this.readOnly, emptyText: this.emptyText }
     for (const listener of this.listeners) listener()
   }
   dispatch(commands: Command | Command[], assets: Mutation['assets'] = []): void {
@@ -91,6 +93,44 @@ export class Controller {
     applyMutation(this.snapshot.library, mutation)
     this.queue.push(mutation); this.publish()
     if (!this.error) void this.flush().catch(() => {})
+  }
+  // A focused empty editor lives outside the library. Keeping its ID and slot
+  // lets ProseMirror retain focus, formatting and undo across the last deletion.
+  beginText(pageId: string, block: TextBlock): void {
+    const page = this.snapshot.library.pages.find(item => item.id === pageId)
+    if (!page || this.readOnly || this.closed) return
+    this.emptyText = { pageId, block, index: page.blocks.length }
+    this.publish()
+  }
+  discardEmptyText(pageId: string, blockId: string): void {
+    if (this.emptyText?.pageId !== pageId || this.emptyText.block.id !== blockId) return
+    this.emptyText = undefined
+    this.publish()
+  }
+  patchBlock(pageId: string, blockId: string, patch: Extract<Command, { kind: 'block.patch' }>['patch']): void {
+    if (this.readOnly || this.closed) return
+    const draft = this.emptyText
+    if (draft?.pageId === pageId && draft.block.id === blockId) {
+      const block = { ...draft.block, ...patch }
+      if (!hasContent(block.content)) {
+        this.emptyText = { ...draft, block }
+        this.publish()
+        return
+      }
+      this.emptyText = undefined
+      this.dispatch({ kind: 'block.set', pageId, block, index: draft.index })
+      return
+    }
+    if (patch.content && !hasContent(patch.content)) {
+      const page = this.snapshot.library.pages.find(item => item.id === pageId)
+      const index = page?.blocks.findIndex(block => block.id === blockId) ?? -1
+      const block = page?.blocks[index]
+      if (block?.kind !== 'text') return
+      this.emptyText = { pageId, index, block: { ...block, ...patch } }
+      this.dispatch({ kind: 'block.delete', pageId, blockId })
+      return
+    }
+    this.dispatch({ kind: 'block.patch', pageId, blockId, patch })
   }
   async flush(): Promise<void> {
     if (this.saving) return this.saving

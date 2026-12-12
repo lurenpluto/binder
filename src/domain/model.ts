@@ -4,6 +4,13 @@ export interface Placement { x: number; y: number; width: number; height: number
 export interface TextBlock extends Placement { id: string; kind: 'text'; content: RichNode }
 export interface ImageBlock extends Placement { id: string; kind: 'image'; assetId: string; alt: string }
 export type Block = TextBlock | ImageBlock
+export function hasContent(node: RichNode): boolean {
+  return node.type === 'horizontal_rule' || (node.type === 'text' && /[^\s\u200b]/u.test(node.text ?? '')) ||
+    !!node.content?.some(hasContent)
+}
+export function visibleBlock(block: Block): boolean {
+  return block.kind === 'image' || hasContent(block.content)
+}
 export interface Notebook { id: string; title: string; color: string; order: number; createdAt: number }
 export interface Section { id: string; notebookId: string; title: string; order: number; createdAt: number }
 export interface Page { id: string; sectionId: string; title: string; order: number; createdAt: number; modifiedAt: number; blocks: Block[] }

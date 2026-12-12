@@ -6,6 +6,7 @@ test('an opened editor stays pending until the user links a post, then the origi
   // in the preview origin so the real IndexedDB and Web Locks are available.
   const buildResult = await build({ logLevel: 'error', build: {
     write: false, lib: { entry: 'tests/fixtures/publication.tsx', formats: ['es'] },
+    rolldownOptions: { output: { codeSplitting: false } },
   }, define: { 'process.env.NODE_ENV': '"production"' } })
   const { output } = Array.isArray(buildResult) ? buildResult[0] : buildResult
   await page.route('**/publication-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }))

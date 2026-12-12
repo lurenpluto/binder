@@ -2,11 +2,11 @@ import { useLayoutEffect, useRef } from 'react'
 import { EditorState, type Command } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
 import { baseKeymap, chainCommands, setBlockType, toggleMark } from 'prosemirror-commands'
-import { history, redo, undo } from 'prosemirror-history'
+import { closeHistory, history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list'
 import { schema } from './schema.ts'
-import { same, type RichNode } from '../domain/model.ts'
+import { hasContent, same, type RichNode } from '../domain/model.ts'
 
 export type Format = 'bold' | 'italic' | 'underline' | 'paragraph' | 'heading' | 'list' | 'numbered' | 'undo' | 'redo'
 export function format(view: EditorView | null, action: Format): void {
@@ -43,8 +43,11 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus }: {
       attributes: { role: 'textbox', 'aria-label': '笔记正文', 'aria-multiline': 'true', spellcheck: 'false' },
       editable: () => !callbacks.current.readOnly,
       dispatchTransaction(transaction) {
+        // Clearing the editor must be undoable separately from recent typing.
+        const content = transaction.docChanged ? transaction.doc.toJSON() as RichNode : undefined
+        if (content && !view.composing && !hasContent(content) && hasContent(view.state.doc.toJSON())) closeHistory(transaction)
         view.updateState(view.state.apply(transaction))
-        if (transaction.docChanged) callbacks.current.onChange(view.state.doc.toJSON() as RichNode)
+        if (content) callbacks.current.onChange(content)
       },
       handleDOMEvents: {
         focus: () => { callbacks.current.onFocus(view); return false },

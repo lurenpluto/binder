@@ -2,7 +2,7 @@ import { DOMSerializer } from 'prosemirror-model'
 import { schema } from '../editor/schema.ts'
 import contentStyle from '../editor/content.css?inline'
 import editorStyle from 'prosemirror-view/style/prosemirror.css?inline'
-import { titleOf, type Page } from '../domain/model.ts'
+import { titleOf, visibleBlock, type Page } from '../domain/model.ts'
 import { snapshotTiles } from './layout.ts'
 import type { SnapshotImage } from './homestation.ts'
 
@@ -41,8 +41,9 @@ export async function pageSnapshot(page: Page, readImage: (id: string) => Promis
   check()
   // Reject gigantic horizontal bounds before allocating DOM/images. Text height
   // is measured below; saved TextBlock.height is deliberately not used.
-  const width = Math.ceil(Math.max(640, ...page.blocks.map(block => block.x + block.width + 40)))
-  snapshotTiles(width, Math.max(160, ...page.blocks.map(block => block.y + (block.kind === 'image' ? block.height : 1) + 40)))
+  const blocks = page.blocks.filter(visibleBlock)
+  const width = Math.ceil(Math.max(640, ...blocks.map(block => block.x + block.width + 40)))
+  snapshotTiles(width, Math.max(160, ...blocks.map(block => block.y + (block.kind === 'image' ? block.height : 1) + 40)))
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none;visibility:hidden'
   host.setAttribute('aria-hidden', 'true')
@@ -55,7 +56,7 @@ export async function pageSnapshot(page: Page, readImage: (id: string) => Promis
     await document.fonts.ready
     check()
     const imageCache = new Map<string, string>()
-    for (const block of page.blocks) {
+    for (const block of blocks) {
       check()
       const node = document.createElement('div')
       node.className = 'snapshot-block'
