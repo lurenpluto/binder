@@ -30,6 +30,54 @@ async function fixture(t: TestContext, library = createLibrary()) {
   return { controller, store, images, replace: (next: LocalRecord) => { record = structuredClone(next) } }
 }
 
+test('removal survives queued saves and redo reuses the recovery point until a new edit', async t => {
+  const { controller, store } = await fixture(t)
+  const now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const pageId = controller.getSnapshot().library.pages[0].id
+  const block = textBlock(134, 284)
+  block.content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '刚输入的内容' }] }] }
+  controller.dispatch({ kind: 'block.set', pageId, block })
+  controller.deleteBlock(pageId, block)
+  controller.replayDeletion('undo')
+  controller.replayDeletion('redo')
+  await controller.flush()
+  const library = (await store.read()).library
+  const checkpoints = library.history.filter(item => item.label === '删除内容前')
+  assert.equal(checkpoints.length, 1)
+  assert.equal(checkpoints[0].named, false)
+  assert.deepEqual(checkpoints[0].page.blocks, [block])
+  assert.deepEqual(library.pages[0].blocks, [])
+  controller.replayDeletion('undo')
+  await controller.flush()
+  assert.deepEqual(controller.deletionTarget('redo'), block)
+  controller.patchBlock(pageId, block.id, { width: 570 })
+  controller.replayDeletion('redo')
+  await controller.flush()
+  assert.equal(controller.deletionTarget('redo'), undefined)
+  assert.equal((await store.read()).library.pages[0].blocks[0].width, 570)
+})
+
+test('a refreshed page invalidates stale delete confirmation and redo', async t => {
+  const library = createLibrary(), pageId = library.pages[0].id, original = textBlock()
+  original.content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '原来的文字' }] }] }
+  library.pages[0].blocks = [original]
+  const { controller, store, replace } = await fixture(t, library)
+  controller.deleteBlock(pageId, original)
+  controller.replayDeletion('undo')
+  await controller.flush()
+  const current = await store.read()
+  const changed = applyCommand(current.library, { kind: 'block.patch', pageId, blockId: original.id, patch: {
+    content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '另一台设备的文字' }] }] },
+  } })
+  replace({ ...current, library: changed })
+  await controller.refresh()
+  assert.equal(controller.deletionTarget('redo'), undefined)
+  assert.throws(() => controller.deleteBlock(pageId, original), /内容已更新/)
+  assert.deepEqual(controller.getSnapshot().library, changed)
+  assert.throws(() => applyCommand(changed, { kind: 'block.set', pageId, index: 0, block: original }), /已存在/)
+})
+
 test('backup import refuses a stale snapshot when background sync changes the library without changing the edit sequence', async t => {
   const { controller, store, replace } = await fixture(t)
   const backup = await exportBackup(createLibrary(), async () => undefined)

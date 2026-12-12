@@ -1,5 +1,5 @@
 import { applyCommand, type Command } from '../domain/commands.ts'
-import { assetIds, createLibrary, hasContent, ordered, same, uid, type Asset, type Library, type Page, type TextBlock } from '../domain/model.ts'
+import { assetIds, createLibrary, hasContent, ordered, same, uid, type Asset, type Block, type Library, type Page, type TextBlock } from '../domain/model.ts'
 import type { HomeStationPort } from '../sharing/homestation.ts'
 import type { PublicationLog } from '../storage/publications.ts'
 import { appendLibrary } from '../domain/recovery.ts'
@@ -9,7 +9,13 @@ import { SyncCoordinator, type LocalRecord, type RemoteHead, type RemoteReposito
 
 export interface Remote extends RemoteRepository { read(): Promise<RemoteHead | null>; image(asset: Asset): Promise<Blob> }
 export interface PageCopy { page: Pick<Page, 'title' | 'blocks'>; assets: { asset: Asset; bytes: Blob }[] }
-interface EmptyTextDraft { pageId: string; block: TextBlock; index: number }
+interface EmptyTextDraft { pageId: string; block: TextBlock; index: number; resume?: Deletions }
+interface Deletions {
+  pageId: string
+  entries: { block: Block; index: number }[]
+  cursor: number
+  textUndos?: number
+}
 export interface Snapshot { library: Library; record: LocalRecord; view: ViewState; saving: boolean; error: string | null; sync: SyncEvent['kind']; syncError: string | null; readOnly: boolean; emptyText?: EmptyTextDraft }
 interface Mutation { id: string; commands: Command[]; assets: { id: string; bytes: Blob }[]; now: number }
 function applyMutation(library: Library, mutation: Mutation): Library {
@@ -26,6 +32,7 @@ export class Controller {
   private record: LocalRecord
   private view: ViewState
   private emptyText?: EmptyTextDraft
+  private deletions?: Deletions & { expected: Block[] }
   private queue: Mutation[] = []
   private listeners = new Set<() => void>()
   private saving: Promise<void> | null = null
@@ -91,15 +98,53 @@ export class Controller {
     try { for (const mutation of this.queue) library = applyMutation(library, mutation) }
     catch (error) { this.error = message(error); library = this.snapshot.library }
     this.snapshot = { library, record: this.record, view: this.view, saving: this.queue.length > 0, error: this.error, sync: this.syncState, syncError: this.syncError, readOnly: this.readOnly, emptyText: this.emptyText }
+    // Local save acknowledgements rebuild the graph. Keep the deletion
+    // stack across those, but never replay over another page or new edits.
+    if (this.deletions) {
+      const page = selection(this.snapshot).page
+      if (page?.id !== this.deletions.pageId || !same(page.blocks, this.deletions.expected)) this.deletions = undefined
+    }
     for (const listener of this.listeners) listener()
   }
   dispatch(commands: Command | Command[], assets: Mutation['assets'] = []): void {
+    this.enqueue(commands, assets)
+  }
+  private enqueue(commands: Command | Command[], assets: Mutation['assets'], deletions?: Deletions): void {
     if (this.readOnly || this.closed) throw new Error('当前窗口仅供查看')
     const mutation = { id: uid(), commands: Array.isArray(commands) ? commands : [commands], assets, now: Date.now() }
     // Validate before accepting an optimistic change.
-    applyMutation(this.snapshot.library, mutation)
+    const next = applyMutation(this.snapshot.library, mutation)
+    if (deletions) {
+      const page = next.pages.find(item => item.id === deletions.pageId)!
+      this.deletions = { ...deletions, expected: page.blocks }
+    }
     this.queue.push(mutation); this.publish()
     if (!this.error) void this.flush().catch(() => {})
+  }
+  deleteBlock(pageId: string, block: Block): void {
+    const page = selection(this.snapshot).page
+    if (page?.id !== pageId) throw new Error('页面已切换，请重新选择要删除的内容')
+    const index = page.blocks.findIndex(item => item.id === block.id)
+    const entries = this.deletions?.entries.slice(0, this.deletions.cursor) ?? []
+    entries.push({ block, index })
+    this.enqueue({ kind: 'block.delete', pageId, blockId: block.id, expected: block }, [],
+      { pageId, entries, cursor: entries.length })
+  }
+  deletionTarget(action: 'undo' | 'redo'): Block | undefined {
+    const history = this.deletions
+    // While an empty text editor is still alive, its ProseMirror state
+    // owns undo/redo. Canvas recovery takes over only after dismissal.
+    if (!history || history.textUndos || this.emptyText || this.readOnly) return
+    return history.entries[action === 'undo' ? history.cursor - 1 : history.cursor]?.block
+  }
+  replayDeletion(action: 'undo' | 'redo'): void {
+    const history = this.deletions, block = this.deletionTarget(action)
+    if (!history || !block) return
+    const { pageId, entries, cursor } = history
+    this.enqueue(action === 'undo'
+      ? { kind: 'block.set', pageId, block, index: entries[cursor - 1].index }
+      : { kind: 'block.delete', pageId, blockId: block.id, expected: block },
+    [], { pageId, entries, cursor: cursor + (action === 'undo' ? -1 : 1) })
   }
   // A focused empty editor lives outside the library. Keeping its ID and slot
   // lets ProseMirror retain focus, formatting and undo across the last deletion.
@@ -114,9 +159,17 @@ export class Controller {
     this.emptyText = undefined
     this.publish()
   }
-  patchBlock(pageId: string, blockId: string, patch: Extract<Command, { kind: 'block.patch' }>['patch']): void {
+  patchBlock(pageId: string, blockId: string, patch: Extract<Command, { kind: 'block.patch' }>['patch'], replay?: 'undo' | 'redo'): void {
     if (this.readOnly || this.closed) return
     const draft = this.emptyText
+    // A restored editor can go further back in its own history. Redo
+    // must retrace those edits before it can delete the block again.
+    const history = draft?.resume ?? this.deletions
+    let resume: Deletions | undefined
+    if (replay && history?.pageId === pageId && history.entries[history.cursor]?.block.id === blockId) {
+      const textUndos = (history.textUndos ?? 0) + (replay === 'undo' ? 1 : -1)
+      if (textUndos >= 0) resume = { ...history, textUndos }
+    }
     if (draft?.pageId === pageId && draft.block.id === blockId) {
       const block = { ...draft.block, ...patch }
       if (!hasContent(block.content)) {
@@ -125,7 +178,7 @@ export class Controller {
         return
       }
       this.emptyText = undefined
-      this.dispatch({ kind: 'block.set', pageId, block, index: draft.index })
+      this.enqueue({ kind: 'block.set', pageId, block, index: draft.index }, [], resume)
       return
     }
     if (patch.content && !hasContent(patch.content)) {
@@ -133,11 +186,11 @@ export class Controller {
       const index = page?.blocks.findIndex(block => block.id === blockId) ?? -1
       const block = page?.blocks[index]
       if (block?.kind !== 'text') return
-      this.emptyText = { pageId, index, block: { ...block, ...patch } }
-      this.dispatch({ kind: 'block.delete', pageId, blockId })
+      this.emptyText = { pageId, index, block: { ...block, ...patch }, resume }
+      this.deleteBlock(pageId, block)
       return
     }
-    this.dispatch({ kind: 'block.patch', pageId, blockId, patch })
+    this.enqueue({ kind: 'block.patch', pageId, blockId, patch }, [], resume)
   }
   async flush(): Promise<void> {
     if (this.saving) return this.saving

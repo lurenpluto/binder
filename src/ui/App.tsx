@@ -3,7 +3,7 @@ import type { EditorView } from 'prosemirror-view'
 import type { Node as PMNode } from 'prosemirror-model'
 import { Controller, message, selection } from '../app/controller.ts'
 import { textBlock } from '../domain/commands.ts'
-import { ordered, pageText, titleOf, uid, visibleBlock, type Section } from '../domain/model.ts'
+import { ordered, pageText, plainText, titleOf, uid, visibleBlock, type Block, type Section } from '../domain/model.ts'
 import { format, setLink, type Format } from '../editor/Editor.tsx'
 import { clipboardTable, createTable, insertTable, pasteTable } from '../editor/tables.ts'
 import { TablePicker } from './TablePicker.tsx'
@@ -20,14 +20,29 @@ function Modal({ title, children, close }: { title: string; children: ReactNode;
   useLayoutEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
+    dialog.querySelector<HTMLElement>('[data-initial-focus]')?.focus()
     const input = dialog.querySelector<HTMLInputElement>('form .field input')
     input?.focus()
     input?.select()
     return () => dialog.close()
   }, [])
-  return <dialog ref={ref} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close() }}>
+  return <dialog ref={ref} aria-label={title} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close() }}>
     <div className="modal-heading"><h2>{title}</h2><button className="icon-button" aria-label="关闭对话框" onClick={close}><Icon name="close" /></button></div>{children}
   </dialog>
+}
+function blockName(block: Block) { return block.kind === 'text' ? '文字框' : '图片' }
+function DeleteBlockDialog({ block, cancel, confirm }: { block: Block; cancel: () => void; confirm: () => void }) {
+  const name = blockName(block)
+  const preview = block.kind === 'image' ? block.alt || '未命名图片' : plainText(block.content).trim().replace(/\s+/g, ' ') ||
+    (block.content.content?.some(node => node.type === 'table') ? '空表格' : '分隔线')
+  return <Modal title={`删除${name}？`} close={cancel}>
+    <p className="block-preview">{preview.slice(0, 100)}{preview.length > 100 && '…'}</p>
+    <p className="muted">{block.kind === 'text' ? '将删除整个文字框及其中的内容。' : '将从当前页面删除这张图片。'}可按 Ctrl / Cmd + Z 撤销。</p>
+    <div className="modal-actions">
+      <button data-initial-focus onClick={cancel}>取消</button>
+      <button className="confirm-delete" onClick={confirm}>删除{name}</button>
+    </div>
+  </Modal>
 }
 function download(blob: Blob) {
   const url = URL.createObjectURL(blob), anchor = document.createElement('a')
@@ -41,6 +56,7 @@ export function App({ controller }: { controller: Controller }) {
   const [search, setSearch] = useState(''), [dialog, setDialog] = useState<Dialog>(null), [value, setValue] = useState('')
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [selected, setSelected] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorView | null>(null), [destination, setDestination] = useState('')
+  const [deleting, setDeleting] = useState<{ pageId: string; block: Block } | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const [sectionMenu, setSectionMenu] = useState<(MenuAnchor & { id: string }) | null>(null)
   const menuSection = sectionMenu && sections.find(item => item.id === sectionMenu.id)
@@ -118,7 +134,34 @@ export function App({ controller }: { controller: Controller }) {
   const query = search.trim().toLocaleLowerCase()
   const shownPages = query ? library.pages.filter(item => `${item.title}\n${pageText(item)}`.toLocaleLowerCase().includes(query)) : pages
   const status = snapshot.error ? '本机保存失败' : snapshot.saving ? '正在保存…' : record.conflict ? '有同步冲突' : !controller.remote ? '已在本机保存' : !online ? '已在本机保存 · 离线' : snapshot.syncError ? '已在本机保存 · 同步失败' : snapshot.sync === 'syncing' ? '正在同步…' : record.sequence > record.syncedSequence || record.pending ? '已在本机保存 · 等待同步' : '已同步'
-  const disabled = readOnly || busy
+  const disabled = readOnly || busy || !!deleting
+  function replayDeletion(action: 'undo' | 'redo') {
+    const target = controller.deletionTarget(action)
+    if (!target || disabled || dialog) return
+    run(() => {
+      setEditor(null)
+      setSelected(action === 'undo' ? target.id : null)
+      controller.replayDeletion(action)
+    })
+  }
+  useEffect(() => {
+    if (disabled || dialog) return
+    function handleHistory(event: KeyboardEvent) {
+      if (event.defaultPrevented || event.isComposing || event.altKey || !(event.ctrlKey || event.metaKey)) return
+      const key = event.key.toLowerCase()
+      if (key !== 'z' && key !== 'y') return
+      const target = event.target
+      if (!(target instanceof HTMLElement) || target.closest('input,textarea,select,dialog,[role="dialog"],[role="menu"]')) return
+      if (target !== document.body && !target.closest('.canvas-viewport,.toolbar')) return
+      const action = event.shiftKey || key === 'y' ? 'redo' : 'undo'
+      if (!controller.deletionTarget(action)) return
+      event.preventDefault()
+      event.stopPropagation()
+      replayDeletion(action)
+    }
+    document.addEventListener('keydown', handleHistory, true)
+    return () => document.removeEventListener('keydown', handleHistory, true)
+  })
   useEffect(() => {
     if (!page || disabled || dialog) return
     // An unfocused canvas receives paste on the document body. Check for
@@ -155,7 +198,7 @@ export function App({ controller }: { controller: Controller }) {
   ]
   return <div className="app-shell" onPasteCapture={event => {
     const files = Array.from(event.clipboardData.files).filter(file => file.type.startsWith('image/'))
-    if (files.length && page && !readOnly && !dialog) { event.preventDefault(); run(() => images(files)) }
+    if (files.length && page && !disabled && !dialog) { event.preventDefault(); run(() => images(files)) }
   }}>
     <header className="app-header">
       <a className="brand" href="#" onClick={event => event.preventDefault()} aria-label="Binder 首页"><img src="/icon.svg" alt="" /><span>Binder</span></a>
@@ -220,13 +263,21 @@ export function App({ controller }: { controller: Controller }) {
             else addText(undefined, undefined, table)
           })} />
           <span className="tool-divider" />
-          {toolbar.map(tool => <button className="format-button" title={tool.label} aria-label={tool.label} key={tool.action} disabled={disabled || !editor || editor.isDestroyed} onMouseDown={event => event.preventDefault()} onClick={() => format(editor, tool.action)}>{tool.child}</button>)}
+          {toolbar.map(({ action, label, child }) => {
+            const history = action === 'undo' || action === 'redo' ? action : null
+            const target = history && controller.deletionTarget(history)
+            const title = target ? (action === 'undo' ? '撤销删除' : '重做删除') + blockName(target) : label
+            return <button className="format-button" title={title} aria-label={title} key={action}
+              disabled={disabled || (!target && (!editor || editor.isDestroyed))}
+              onMouseDown={event => event.preventDefault()} onClick={() => history && target ? replayDeletion(history) : format(editor, action)}>{child}</button>
+          })}
           <button className="format-button" title="编辑链接" aria-label="编辑链接" disabled={disabled || !editor || editor.isDestroyed} onMouseDown={event => event.preventDefault()} onClick={() => open('link')}><Icon name="link" /></button>
           <span className="toolbar-space" /><button title="发布到 HomeStation" aria-label="发布到 HomeStation" disabled={disabled || !page} onClick={() => page && sharePage(page.id)}><Icon name="upload" /><span>发布</span></button>
           <button title="页面历史" aria-label="页面历史" disabled={!page} onClick={() => open('history')}><Icon name="history" /></button>
           <button className="mobile-pages-toggle" aria-label="切换页面列表" onClick={() => setMobilePages(!mobilePages)}><Icon name="list" /></button>
         </div>
-        {page ? <Canvas key={page.id} page={page} controller={controller} readOnly={readOnly} onEditor={setEditor} addText={addText} selected={selected} setSelected={setSelected} blockHeights={blockHeights} onMeasure={measureBlock} /> : <div className="empty-library"><Icon name="book" size={42} /><h2>{notebook ? '给想法留一页位置' : '建立你的第一本笔记'}</h2><p>{section ? '添加页面，开始自由记录。' : '用分区整理不同主题，让记录慢慢积累。'}</p><button className="primary" disabled={disabled} onClick={() => notebook ? section ? addPage() : open('new-section') : open('new-notebook')}><Icon name="plus" />{notebook ? section ? '添加页面' : '新建分区' : '新建笔记本'}</button></div>}
+        {page ? <Canvas key={page.id} page={page} controller={controller} readOnly={readOnly} onEditor={setEditor} addText={addText} selected={selected} setSelected={setSelected} blockHeights={blockHeights} onMeasure={measureBlock}
+          onDelete={block => setDeleting({ pageId: page.id, block })} /> : <div className="empty-library"><Icon name="book" size={42} /><h2>{notebook ? '给想法留一页位置' : '建立你的第一本笔记'}</h2><p>{section ? '添加页面，开始自由记录。' : '用分区整理不同主题，让记录慢慢积累。'}</p><button className="primary" disabled={disabled} onClick={() => notebook ? section ? addPage() : open('new-section') : open('new-notebook')}><Icon name="plus" />{notebook ? section ? '添加页面' : '新建分区' : '新建笔记本'}</button></div>}
         <footer className="note-footer"><span>{notebook?.title ?? 'Binder'}{section && <><Icon name="arrow" size={12} />{section.title}</>}</span><span>{page ? `${page.blocks.filter(visibleBlock).length} 个内容块` : ''}<span className="footer-tip">双击空白处添加文字</span></span></footer>
       </main>
       <aside className={`page-rail ${mobilePages ? 'mobile-open' : ''}`} aria-label="页面列表">
@@ -238,6 +289,14 @@ export function App({ controller }: { controller: Controller }) {
     </div>
     <input ref={file} data-testid="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden onChange={event => { if (event.target.files) run(() => images(event.target.files!)); event.target.value = '' }} />
     <input ref={backupFile} data-testid="backup-input" type="file" accept=".json,.binder.json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) run(() => controller.import(file)); event.target.value = '' }} />
+    {deleting && <DeleteBlockDialog block={deleting.block} cancel={() => setDeleting(null)} confirm={() => {
+      setDeleting(null)
+      run(() => {
+        controller.deleteBlock(deleting.pageId, deleting.block)
+        setSelected(null)
+        setEditor(null)
+      })
+    }} />}
     {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', 'rename-section': '重命名分区', 'rename-page': '重命名页面', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步', share: '发布笔记快照' })[dialog]} close={() => setDialog(null)}>
       {dialog === 'share' && sharingPage && <HomeStationShare controller={controller} pageId={sharingPage} />}
       {dialog === 'history' && page && controller.publications && <PublicationHistory key={page.id} pageId={page.id} log={controller.publications} readOnly={readOnly} />}

@@ -10,7 +10,7 @@ export type Command =
   | { kind: 'notebook.move'; id: string; beforeId?: string }
   | { kind: 'block.patch'; pageId: string; blockId: string; patch: Partial<Omit<Block, 'id' | 'kind'>> & { content?: import('./model.ts').RichNode } }
   | { kind: 'block.set'; pageId: string; block: Block; index?: number }
-  | { kind: 'block.delete'; pageId: string; blockId: string }
+  | { kind: 'block.delete'; pageId: string; blockId: string; expected?: Block }
   | { kind: 'asset.add'; asset: Asset }
   | { kind: 'delete'; type: 'notebook' | 'section' | 'page'; id: string }
   | { kind: 'trash.restore'; id: string; sectionId?: string }
@@ -26,11 +26,16 @@ function required<T extends { id: string }>(items: T[], id: string, type: string
   if (!result) throw new MissingEntity(type)
   return result
 }
-function checkpoint(library: Library, page: Page, now: number, label = '', named = false, makeId = uid) {
-  const last = library.history.filter(item => item.pageId === page.id).sort((a, b) => b.savedAt - a.savedAt)[0]
-  if (!named && last && (now - last.savedAt < 300_000 || same(last.page, page))) return
+function checkpoint(library: Library, page: Page, now: number, makeId: () => string, label = '', mode: 'auto' | 'deletion' | 'named' = 'auto') {
+  // Multiple operations can share a millisecond. Prefer the last one appended.
+  const last = library.history.filter(item => item.pageId === page.id).reverse().sort((a, b) => b.savedAt - a.savedAt)[0]
+  if (mode === 'auto' && last && (now - last.savedAt < 300_000 || same(last.page, page))) return
+  // Keep recent typing recoverable even if the block is immediately deleted.
+  // Undo followed by redo only changes modifiedAt, so reuse that checkpoint.
+  if (mode === 'deletion' && last?.label === label && same({ ...last.page, modifiedAt: page.modifiedAt }, page)) return
+  const named = mode === 'named'
   library.history.push({ id: makeId(), pageId: page.id, page: structuredClone(page), savedAt: now, label, named })
-  const automatic = library.history.filter(item => !item.named && item.pageId === page.id).sort((a, b) => b.savedAt - a.savedAt)
+  const automatic = library.history.filter(item => !item.named && item.pageId === page.id).reverse().sort((a, b) => b.savedAt - a.savedAt)
   const kept = new Set(automatic.filter((item, index) => index < 20 && now - item.savedAt < 30 * 86400_000).map(item => item.id))
   library.history = library.history.filter(item => item.named || item.pageId !== page.id || kept.has(item.id))
 }
@@ -62,13 +67,13 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
     case 'rename': {
       const items = command.type === 'page' ? library.pages : command.type === 'section' ? library.sections : library.notebooks
       const item = required<{ id: string; title: string }>(items, command.id, '内容')
-      if (command.type === 'page') { checkpoint(library, page(command.id), now, '', false, makeId); page(command.id).modifiedAt = now }
+      if (command.type === 'page') { checkpoint(library, page(command.id), now, makeId); page(command.id).modifiedAt = now }
       item.title = command.title; break
     }
     case 'page.move': {
       required(library.sections, command.sectionId, '目标分区')
       const item = page(command.id)
-      checkpoint(library, item, now, '移动前', false, makeId)
+      checkpoint(library, item, now, makeId, '移动前')
       const siblings = ordered(library.pages.filter(p => p.sectionId === command.sectionId && p.id !== item.id))
       const at = command.beforeId ? siblings.findIndex(p => p.id === command.beforeId) : siblings.length
       if (at < 0) throw new MissingEntity('排序目标')
@@ -87,15 +92,18 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
     case 'block.set': {
       const item = page(command.pageId)
       const index = item.blocks.findIndex(b => b.id === command.block.id)
+      if (command.index !== undefined && index >= 0) throw new Error('原内容块已存在，无法重复恢复')
       if (index >= 0 && same(item.blocks[index], command.block)) return source
-      checkpoint(library, item, now, '', false, makeId)
+      checkpoint(library, item, now, makeId)
       if (index < 0) item.blocks.splice(command.index ?? item.blocks.length, 0, command.block)
       else item.blocks[index] = command.block
       item.modifiedAt = now; break
     }
     case 'block.delete': {
       const item = page(command.pageId)
-      checkpoint(library, item, now, '删除内容前', false, makeId)
+      const block = required(item.blocks, command.blockId, '内容块')
+      if (command.expected && !same(block, command.expected)) throw new Error('内容已更新，请检查后再删除')
+      checkpoint(library, item, now, makeId, '删除内容前', 'deletion')
       item.blocks = item.blocks.filter(b => b.id !== command.blockId); item.modifiedAt = now; break
     }
     case 'asset.add': library.assets[command.asset.id] = command.asset; break
@@ -126,11 +134,11 @@ export function applyCommand(source: Library, command: Command, now = Date.now()
       library.trash = library.trash.filter(t => t.id !== item.id); break
     }
     case 'trash.purge': library.trash = library.trash.filter(item => item.id !== command.id); break
-    case 'history.save': checkpoint(library, page(command.pageId), now, command.label || '手动保存的版本', true, makeId); break
+    case 'history.save': checkpoint(library, page(command.pageId), now, makeId, command.label || '手动保存的版本', 'named'); break
     case 'history.restore': {
       const version = required<HistoryEntry>(library.history, command.id, '历史版本')
       const current = page(version.pageId)
-      checkpoint(library, current, now, '恢复前的版本', true, makeId)
+      checkpoint(library, current, now, makeId, '恢复前的版本', 'named')
       current.title = version.page.title; current.blocks = structuredClone(version.page.blocks); current.modifiedAt = now; break
     }
   }

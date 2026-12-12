@@ -2,7 +2,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { EditorState, Selection, type Command } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
 import { baseKeymap, chainCommands, setBlockType, toggleMark } from 'prosemirror-commands'
-import { closeHistory, history, redo, undo } from 'prosemirror-history'
+import { closeHistory, history, redo, redoDepth, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list'
 import { schema } from './schema.ts'
@@ -31,18 +31,29 @@ export function setLink(view: EditorView | null, href: string): void {
   if (href) tr.addMark(from, to, schema.marks.link.create({ href }))
   view.dispatch(tr); view.focus()
 }
-export function Editor({ content, onChange, onFocus, readOnly, autoFocus }: {
-  content: RichNode; onChange: (content: RichNode) => void; onFocus: (view: EditorView) => void; readOnly: boolean; autoFocus: boolean
+// Keep the selection and edit history without retaining table interaction
+// state. After remount, new typing must start its own undo group.
+export function retainHistory(state: EditorState): EditorState {
+  const saved = state.reconfigure({ plugins: [history()] })
+  return saved.apply(closeHistory(saved.tr))
+}
+
+export function Editor({ content, onChange, onFocus, readOnly, autoFocus, restored, onDispose }: {
+  content: RichNode; onChange: (content: RichNode, replay?: 'undo' | 'redo') => void; onFocus: (view: EditorView) => void; readOnly: boolean; autoFocus: boolean
+  restored?: EditorState; onDispose: (state: EditorState) => void
 }) {
   const host = useRef<HTMLDivElement>(null), editor = useRef<EditorView | null>(null)
   const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const callbacks = useRef({ onChange, onFocus, readOnly }); callbacks.current = { onChange, onFocus, readOnly }
   useLayoutEffect(() => {
-    const view = new EditorView(host.current!, {
-      state: EditorState.create({ schema, doc: schema.nodeFromJSON(content), plugins: [history(),
-        columnResizing({ cellMinWidth: 40, defaultCellMinWidth: CELL_WIDTH }), keymap({
+    const edits = history()
+    const plugins = [
+      edits, columnResizing({ cellMinWidth: 40, defaultCellMinWidth: CELL_WIDTH }),
+      keymap({
         'Mod-b': toggleMark(schema.marks.strong), 'Mod-i': toggleMark(schema.marks.em), 'Mod-u': toggleMark(schema.marks.underline),
-        'Mod-z': undo, 'Mod-Shift-z': redo, 'Mod-y': redo,
+        // Consume Shift+Z even with an empty redo stack. Otherwise the
+        // keymap retries the unshifted binding and undoes the new typing.
+        'Mod-z': undo, 'Mod-Shift-z': chainCommands(redo, () => true), 'Mod-y': redo,
         Enter: chainCommands(splitListItem(schema.nodes.list_item), baseKeymap.Enter),
         'Shift-Enter': (state, dispatch) => {
           if (!isInTable(state)) return false
@@ -53,19 +64,39 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus }: {
         Tab: chainCommands(nextCell, sinkListItem(schema.nodes.list_item)),
         'Shift-Tab': chainCommands(goToNextCell(-1), liftListItem(schema.nodes.list_item)),
         Delete: deleteCellSelection, Backspace: deleteCellSelection,
-      }), keymap(baseKeymap), tableEditing()] }),
+      }), keymap(baseKeymap), tableEditing(),
+    ]
+    const doc = schema.nodeFromJSON(content)
+    const state = restored?.doc.eq(doc) ? restored.reconfigure({ plugins }) : EditorState.create({ schema, doc, plugins })
+    let beforeClear: EditorState | undefined
+    let deleting = false
+    const view = new EditorView(host.current!, {
+      state,
       clipboardTextSerializer: clipboardText,
       attributes: { role: 'textbox', 'aria-label': '笔记正文', 'aria-multiline': 'true', spellcheck: 'false' },
       editable: () => !callbacks.current.readOnly,
       dispatchTransaction(transaction) {
         if (callbacks.current.readOnly && transaction.docChanged) return
+        const previous = view.state
+        const replay = transaction.getMeta(edits)
         const content = transaction.docChanged ? transaction.doc.toJSON() : null
-        if (content && !view.composing && !hasContent(content) && hasContent(view.state.doc.toJSON())) closeHistory(transaction)
+        if (content && !view.composing && !replay) {
+          // Rapid typing followed by Backspace should undo the removals
+          // together, separately from the original typing.
+          const shrinking = transaction.doc.content.size < previous.doc.content.size
+          if (shrinking !== deleting || (!hasContent(content) && hasContent(previous.doc.toJSON()))) closeHistory(transaction)
+          deleting = shrinking
+        }
         // Table plugins can append column repairs. Persist the final document.
-        const next = view.state.apply(transaction)
-        const changed = next.doc !== view.state.doc
+        const next = previous.apply(transaction)
         view.updateState(next)
-        if (changed) callbacks.current.onChange(content && next.doc === transaction.doc ? content : next.doc.toJSON())
+        if (next.doc !== previous.doc) {
+          const value = content && next.doc === transaction.doc ? content : next.doc.toJSON()
+          if (hasContent(value)) beforeClear = undefined
+          else if (hasContent(previous.doc.toJSON())) beforeClear = previous
+          const action = replay ? (redoDepth(next) > redoDepth(previous) ? 'undo' : 'redo') : undefined
+          callbacks.current.onChange(value, action)
+        }
       },
       handleDOMEvents: {
         focus: () => { callbacks.current.onFocus(view); return false },
@@ -98,7 +129,11 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus }: {
     })
     editor.current = view
     if (autoFocus) view.focus()
-    return () => { editor.current = null; view.destroy() }
+    return () => {
+      onDispose(beforeClear ?? view.state)
+      editor.current = null
+      view.destroy()
+    }
   }, [])
   useLayoutEffect(() => {
     const view = editor.current

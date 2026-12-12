@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { EditorView } from 'prosemirror-view'
-import { Editor } from '../editor/Editor.tsx'
+import type { EditorState } from 'prosemirror-state'
+import { Editor, retainHistory } from '../editor/Editor.tsx'
 import { visibleBlock, type Block, type Page, type Placement } from '../domain/model.ts'
 import type { Controller } from '../app/controller.ts'
 import { Icon } from './Icon.tsx'
@@ -18,7 +19,9 @@ function Picture({ block, controller }: { block: Extract<Block, { kind: 'image' 
   if (error) return <div className="image-error"><Icon name="image" /><p>{error}</p><button onClick={() => setRetry(retry + 1)}>重试图片</button></div>
   return url ? <img src={url} alt={block.alt} draggable={false} onError={() => setError('图片无法解码，请重试或检查备份来源')} /> : <div className="image-error">正在读取图片…</div>
 }
-function ContentBlock({ block, pageId, controller, readOnly, active, onSelect, onEditor, autoFocus, onMeasure }: {
+function ContentBlock({ block, pageId, controller, readOnly, active, onSelect, onEditor, autoFocus, onMeasure, onDelete, sessions }: {
+  sessions: WeakMap<Block, EditorState>
+  onDelete: (block: Block) => void
   block: Block; pageId: string; controller: Controller; readOnly: boolean; active: boolean; onSelect: () => void; onEditor: (view: EditorView) => void; autoFocus: boolean
   onMeasure: (id: string, height: number | null) => void
 }) {
@@ -71,6 +74,7 @@ function ContentBlock({ block, pageId, controller, readOnly, active, onSelect, o
       : { x: Math.max(0, block.x + dx), y: Math.max(140, block.y + dy) })
   }
   const placement = draft ?? block
+  const restored = controller.deletionTarget('redo')
   return <article ref={element} className={`content-block ${block.kind} ${active ? 'active' : ''} ${draft ? 'dragging' : ''}`} data-block-id={block.id}
     style={{ left: placement.x, top: placement.y, width: placement.width }} onPointerDown={onSelect}
     onBlur={event => {
@@ -83,21 +87,31 @@ function ContentBlock({ block, pageId, controller, readOnly, active, onSelect, o
     }}>
     {!readOnly && <div className="block-handle">
       <button aria-label="移动内容块" title="拖动移动，也可使用方向键微调" onPointerDown={event => start(event, false)} onPointerMove={drag} onPointerUp={end} onPointerCancel={() => { gesture.current = null; setDraft(null) }} onKeyDown={event => keyboard(event, false)}><Icon name="move" size={14} /><span>{block.kind === 'text' ? '文字' : '图片'}</span></button>
-      <button aria-label="删除内容块" title="删除内容块（可从历史恢复）" onClick={() => {
-        if (controller.getSnapshot().emptyText?.block.id === block.id) controller.discardEmptyText(pageId, block.id)
-        else controller.dispatch({ kind: 'block.delete', pageId, blockId: block.id })
-      }}><Icon name="close" size={14} /></button>
+      {visibleBlock(block)
+        ? <button aria-label="删除内容块" className="delete-block" title={block.kind === 'text' ? '删除文字框…' : '删除图片…'}
+          onClick={() => onDelete(block)}><Icon name="trash" size={13} /></button>
+        : <button aria-label="关闭空文字框" title="关闭空文字框" onClick={() => controller.discardEmptyText(pageId, block.id)}><Icon name="close" size={14} /></button>}
     </div>}
-    {block.kind === 'text' ? <Editor content={block.content} readOnly={readOnly} autoFocus={autoFocus} onFocus={onEditor} onChange={content => controller.patchBlock(pageId, block.id, { content })} />
+    {block.kind === 'text' ? <Editor content={block.content} readOnly={readOnly} autoFocus={autoFocus} onFocus={onEditor}
+      restored={restored?.id === block.id ? sessions.get(restored) : undefined}
+      onDispose={state => {
+        const deleted = controller.deletionTarget('undo')
+        if (deleted?.id === block.id) sessions.set(deleted, retainHistory(state))
+      }}
+      onChange={(content, replay) => controller.patchBlock(pageId, block.id, { content }, replay)} />
       : <div className="picture" style={{ height: placement.height }}><Picture block={block} controller={controller} /></div>}
     {!readOnly && <button className="resize-handle" aria-label={block.kind === 'text' ? '调整文字框宽度' : '调整内容块大小'} title={block.kind === 'text' ? '左右拖动调整宽度，也可使用左右方向键；高度随内容变化' : '拖动调整大小，也可使用方向键'} onPointerDown={event => start(event, true)} onPointerMove={drag} onPointerUp={end} onPointerCancel={() => { gesture.current = null; setDraft(null) }} onKeyDown={event => keyboard(event, true)}><Icon name={block.kind === 'text' ? 'resize-width' : 'resize'} size={16} /></button>}
   </article>
 }
-export function Canvas({ page, controller, readOnly, onEditor, addText, selected, setSelected, blockHeights, onMeasure }: {
+export function Canvas({ page, controller, readOnly, onEditor, addText, selected, setSelected, blockHeights, onMeasure, onDelete }: {
+  onDelete: (block: Block) => void
   page: Page; controller: Controller; readOnly: boolean; onEditor: (view: EditorView | null) => void; addText: (x: number, y: number) => void; selected: string | null; setSelected: (id: string | null) => void
   blockHeights: Record<string, number>; onMeasure: (id: string, height: number | null) => void
 }) {
   const viewport = useRef<HTMLDivElement>(null)
+  // The deletion entry keeps a stable reference even as saves clone the
+  // page. Dropping the entry releases the associated editor history.
+  const [sessions] = useState(() => new WeakMap<Block, EditorState>())
   useLayoutEffect(() => {
     const position = controller.getSnapshot().view.positions[page.id]
     viewport.current!.scrollTo(position?.x ?? 0, position?.y ?? 0)
@@ -128,8 +142,8 @@ export function Canvas({ page, controller, readOnly, onEditor, addText, selected
         <div className="page-date">{new Date(page.createdAt).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}<span>·</span>{new Date(page.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}</div>
       </div>
       {!displayed.length && <div className="blank-page"><span className="blank-symbol"><Icon name="text" size={28} /></span><h2>从一个想法开始</h2><p>双击空白处写下文字，也可以粘贴图片或表格。</p><button disabled={readOnly} onClick={() => addText(56, 180)}><Icon name="plus" size={16} />开始记录</button><span className="blank-note">自由摆放，让笔记按你的方式展开</span></div>}
-      {displayed.map(block => <ContentBlock key={`${page.id}:${block.id}`} block={block} pageId={page.id} controller={controller} readOnly={readOnly} active={selected === block.id}
-        onSelect={() => select(block.id)} onEditor={view => { select(block.id); onEditor(view) }} autoFocus={selected === block.id || block.id === empty?.block.id} onMeasure={onMeasure} />)}
+      {displayed.map(block => <ContentBlock key={`${page.id}:${block.id}`} block={block} pageId={page.id} controller={controller} readOnly={readOnly} active={selected === block.id} onDelete={onDelete}
+        sessions={sessions} onSelect={() => select(block.id)} onEditor={view => { select(block.id); onEditor(view) }} autoFocus={selected === block.id || block.id === empty?.block.id} onMeasure={onMeasure} />)}
     </div>
   </div>
 }
