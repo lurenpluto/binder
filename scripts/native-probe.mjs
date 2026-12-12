@@ -183,7 +183,7 @@ try {
   let record = { scope: 'probe', sequence: 3, syncedSequence: 2, library: applyCommand(next, { kind: 'page.move', id: page.id, sectionId }), base: next, remoteVersion: updated.version, remoteRootId: updated.rootId, pending: null, conflict: null }
   const local = { read: async () => structuredClone(record), update: async change => { record = change(structuredClone(record)); return structuredClone(record) } }
   let loseResponse = true
-  const unreliable = { read: () => repository.read(), receipt: id => repository.receipt(id), commit: async value => {
+  const unreliable = { readHead: () => repository.readHead(), readLibrary: id => repository.readLibrary(id), receipt: id => repository.receipt(id), commit: async value => {
     const result = await repository.commit(value)
     if (loseResponse) { loseResponse = false; throw new Error('simulated response loss after native commit') }
     return result
@@ -198,6 +198,15 @@ try {
   assert.equal(record.syncedSequence, 3)
   assert.equal((await repository.read()).version, committedVersion)
   passed('native commit response loss recovers without a second root update')
+
+  const checks = []
+  const readOnly = new NativeRepository({ ...repositoryOptions, buckets: {
+    get: (bucketId, key) => { checks.push(key); return client.get(bucketId, key) },
+  } })
+  const idle = new SyncCoordinator({ read: local.read, update: async () => assert.fail('unexpected local write') }, readOnly)
+  await idle.sync()
+  assert.deepEqual(checks, ['heads/library'])
+  passed('an idle native sync only reads the library binding')
 
   const stable = await repository.read()
   const interruptedId = uid()

@@ -1,20 +1,8 @@
 import { test, expect } from '@playwright/test'
-import { build } from 'vite'
+import { mountFixture } from './mount.ts'
 
 test('an opened editor stays pending until the user links a post, then the original IDs are visible in history', async ({ page }) => {
-  // Compile the injected ports only for this test. Serve from a blank page
-  // in the preview origin so the real IndexedDB and Web Locks are available.
-  const buildResult = await build({ logLevel: 'error', build: {
-    write: false, lib: { entry: 'tests/fixtures/publication.tsx', formats: ['es'] },
-    rolldownOptions: { output: { codeSplitting: false } },
-  }, define: { 'process.env.NODE_ENV': '"production"' } })
-  const { output } = Array.isArray(buildResult) ? buildResult[0] : buildResult
-  await page.route('**/publication-test', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><body></body>' }))
-  await page.goto('/publication-test')
-  for (const file of output) {
-    if (file.type === 'asset' && file.fileName.endsWith('.css')) await page.addStyleTag({ content: String(file.source) })
-    if (file.type === 'chunk' && file.isEntry) await page.addScriptTag({ type: 'module', content: file.code })
-  }
+  await mountFixture(page, 'publication')
   const click = (name: string) => page.getByRole('button', { name, exact: true }).click()
   await click('发布到 HomeStation')
   await click('准备发布到 HomeStation')

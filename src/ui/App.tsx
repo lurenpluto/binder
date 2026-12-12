@@ -53,9 +53,11 @@ export function App({ controller }: { controller: Controller }) {
   useEffect(() => {
     const status = () => { setOnline(navigator.onLine); if (navigator.onLine) void controller.sync() }
     const before = (event: BeforeUnloadEvent) => { if (controller.getSnapshot().saving || controller.getSnapshot().error) { event.preventDefault(); event.returnValue = '' } }
-    const focus = () => void controller.sync()
+    const focus = () => void controller.checkForUpdates()
+    const visibility = () => { if (!document.hidden) focus() }
+    document.addEventListener('visibilitychange', visibility)
     window.addEventListener('online', status); window.addEventListener('offline', status); window.addEventListener('beforeunload', before); window.addEventListener('focus', focus)
-    return () => { window.removeEventListener('online', status); window.removeEventListener('offline', status); window.removeEventListener('beforeunload', before); window.removeEventListener('focus', focus) }
+    return () => { document.removeEventListener('visibilitychange', visibility); window.removeEventListener('online', status); window.removeEventListener('offline', status); window.removeEventListener('beforeunload', before); window.removeEventListener('focus', focus) }
   }, [controller])
   useEffect(() => { setEditor(null); setSelected(null); document.title = page ? `${titleOf(page)} · Binder` : 'Binder · 笔记' }, [page?.id])
   function choose(id: string) { controller.select(id); setMobilePages(false) }

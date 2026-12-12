@@ -60,7 +60,7 @@ export async function connect(): Promise<Controller> {
       onInit: init => { document.documentElement.dataset.theme = init.theme.mode },
       onTheme: theme => { document.documentElement.dataset.theme = theme.mode },
       onBeforeClose: async () => { try { await controller.flush(); return 'allow' } catch { return 'deny' } },
-      onFocus: focused => { if (focused) void controller.sync() },
+      onFocus: focused => { if (focused) void controller.checkForUpdates() },
     })
     frame.setTitle('Binder · 笔记')
     const publications = new PublicationLog({

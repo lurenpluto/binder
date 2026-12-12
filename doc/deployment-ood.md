@@ -25,7 +25,7 @@ cd /home/bucky/work/binder
 node scripts/deploy-ood.mjs
 ```
 
-这条命令部署 `package.json` 当前版本对应的现有包，自动区分首次安装、升级和已经安装相同内容。本轮已准备 `releases/binder-0.1.5.pikg`，改进了 HomeStation 快照分片。
+这条命令部署 `package.json` 当前版本对应的现有包，自动区分首次安装、升级和已经安装相同内容。本轮已准备 `releases/binder-0.1.6.pikg`，空闲时只查询远端笔记库入口，无变化时保持“已同步”。
 
 以后修改源码后，可以一次完成打包和部署：
 

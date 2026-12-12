@@ -19,7 +19,11 @@ class Remote implements RemoteRepository {
   loseResponse = false
   afterCommit?: () => void
   constructor(library: Library) { this.head = { version: 1, rootId: 'root-1', library: structuredClone(library) } }
-  async read() { return structuredClone(this.head) }
+  async readHead() { return { rootId: this.head.rootId, version: this.head.version } }
+  async readLibrary(rootId: string) {
+    assert.equal(rootId, this.head.rootId)
+    return structuredClone(this.head.library)
+  }
   async receipt(id: string): Promise<ConfirmedCommit | null> { return structuredClone(this.receipts.get(id) ?? null) }
   async commit(submission: Submission) {
     const known = this.receipts.get(submission.id)
@@ -33,6 +37,54 @@ class Remote implements RemoteRepository {
     return structuredClone(this.head)
   }
 }
+
+test('unchanged checks only read the head and the next remote edit is downloaded once', async t => {
+  const library = createLibrary(), local = new Local(library), remote = new Remote(library)
+  const heads = t.mock.method(remote, 'readHead')
+  const loads = t.mock.method(remote, 'readLibrary')
+  const writes = t.mock.method(local, 'update')
+  const events: string[] = []
+  const sync = new SyncCoordinator(local, remote, event => events.push(event.kind))
+  await sync.sync()
+  await sync.sync()
+  assert.equal(heads.mock.callCount(), 2)
+  assert.equal(loads.mock.callCount(), 0)
+  assert.equal(writes.mock.callCount(), 0)
+  assert.deepEqual(events, [])
+
+  remote.head = { version: 2, rootId: 'root-2', library: applyCommand(library, { kind: 'rename', type: 'page', id: library.pages[0].id, title: '另一台设备' }) }
+  await sync.sync()
+  await sync.sync()
+  assert.equal(local.record.library.pages[0].title, '另一台设备')
+  assert.equal(heads.mock.callCount(), 4)
+  assert.equal(loads.mock.callCount(), 1)
+  assert.equal(writes.mock.callCount(), 1)
+  assert.equal(remote.writes, 0)
+  assert.deepEqual(events, ['syncing', 'idle'])
+})
+
+test('a new binding version for the same object reuses the base and advances the write precondition', async t => {
+  const library = createLibrary(), local = new Local(library), remote = new Remote(library)
+  const loads = t.mock.method(remote, 'readLibrary')
+  remote.head.version = 2
+  local.edit(applyCommand(library, { kind: 'rename', type: 'page', id: library.pages[0].id, title: '本机编辑' }))
+  await new SyncCoordinator(local, remote).sync()
+  assert.equal(loads.mock.callCount(), 0)
+  assert.equal(remote.head.version, 3)
+  assert.equal(remote.head.library.pages[0].title, '本机编辑')
+  assert.equal(local.record.syncedSequence, 1)
+  assert.equal(remote.writes, 1)
+})
+
+test('a missing head after receipt recovery is not treated as an empty new library', async () => {
+  const library = createLibrary(), local = new Local(library), remote = new Remote(library)
+  local.record.remoteVersion = null
+  const before = await local.read()
+  const missing = Object.assign(remote, { readHead: async () => null })
+  await assert.rejects(new SyncCoordinator(local, missing).sync(), /入口已丢失/)
+  assert.deepEqual(local.record, before)
+  assert.equal(remote.writes, 0)
+})
 
 test('different fields and different pages merge without silently losing either edit', () => {
   const base = createLibrary()

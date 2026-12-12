@@ -1,5 +1,5 @@
 import { assetIds, type Asset } from '../domain/model.ts'
-import { PreconditionFailed, type ConfirmedCommit, type RemoteHead, type RemoteRepository, type Submission } from '../sync/coordinator.ts'
+import { PreconditionFailed, type ConfirmedCommit, type RemoteHead, type RemoteRevision, type RemoteRepository, type Submission } from '../sync/coordinator.ts'
 import { decodeLibrary, encodeLibrary, type ObjectCodec } from './graph.ts'
 
 // This small port is implemented by the BuckyOS SDK. Keeping it injectable lets
@@ -38,18 +38,23 @@ export class NativeRepository implements RemoteRepository {
     try { return await this.options.buckets.get(bucket, key) }
     catch (error) { if (isCode(error, 'no_such_key')) return null; throw error }
   }
-  private async library(rootId: string) {
+  async readLibrary(rootId: string) {
     return decodeLibrary(rootId, async id => {
       const response = await this.options.buckets.fetchObject(this.options.documents, objectKey(id))
       if (!response.ok) throw new Error(`读取文档失败 (${response.status})`)
       return response.text()
     }, this.options.codec)
   }
-  async read(): Promise<RemoteHead | null> {
+  async readHead(): Promise<RemoteRevision | null> {
     const head = await this.binding(this.options.documents, 'heads/library')
     if (!head) return null
     if (!head.obj_id || !Number.isSafeInteger(head.version)) throw new Error('笔记入口不完整')
-    return { version: head.version, rootId: head.obj_id, library: await this.library(head.obj_id) }
+    objectKey(head.obj_id)
+    return { version: head.version, rootId: head.obj_id }
+  }
+  async read(): Promise<RemoteHead | null> {
+    const head = await this.readHead()
+    return head && { ...head, library: await this.readLibrary(head.rootId) }
   }
   async receipt(id: string): Promise<ConfirmedCommit | null> {
     const receipt = await this.binding(this.options.documents, `commits/${keyId(id)}`)
@@ -57,7 +62,7 @@ export class NativeRepository implements RemoteRepository {
     if (!receipt.obj_id || receipt.metadata?.submission !== id) throw new Error('提交回执不匹配')
     // A receipt key's version is NOT the head key's version. On recovery the
     // coordinator reads the current head again before making another commit.
-    return { rootId: receipt.obj_id, library: await this.library(receipt.obj_id) }
+    return { rootId: receipt.obj_id, library: await this.readLibrary(receipt.obj_id) }
   }
   private async upload(asset: Asset): Promise<Asset> {
     const key = `images/${keyId(asset.id)}`

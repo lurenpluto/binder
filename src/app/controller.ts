@@ -5,9 +5,9 @@ import type { PublicationLog } from '../storage/publications.ts'
 import { appendLibrary } from '../domain/recovery.ts'
 import { BrowserStore, type ViewState } from '../storage/local.ts'
 import { exportBackup, importBackup } from '../storage/backup.ts'
-import { SyncCoordinator, type LocalRecord, type RemoteRepository, type SyncEvent } from '../sync/coordinator.ts'
+import { SyncCoordinator, type LocalRecord, type RemoteHead, type RemoteRepository, type SyncEvent } from '../sync/coordinator.ts'
 
-export interface Remote extends RemoteRepository { image(asset: Asset): Promise<Blob> }
+export interface Remote extends RemoteRepository { read(): Promise<RemoteHead | null>; image(asset: Asset): Promise<Blob> }
 export interface PageCopy { page: Pick<Page, 'title' | 'blocks'>; assets: { asset: Asset; bytes: Blob }[] }
 interface EmptyTextDraft { pageId: string; block: TextBlock; index: number }
 export interface Snapshot { library: Library; record: LocalRecord; view: ViewState; saving: boolean; error: string | null; sync: SyncEvent['kind']; syncError: string | null; readOnly: boolean; emptyText?: EmptyTextDraft }
@@ -36,6 +36,7 @@ export class Controller {
   private timer?: ReturnType<typeof setTimeout>
   private maxTimer?: ReturnType<typeof setTimeout>
   private interval?: ReturnType<typeof setInterval>
+  private lastCheck = -Infinity
   private releaseLock?: () => void
   private channel: BroadcastChannel
   private coordinator?: SyncCoordinator
@@ -48,18 +49,23 @@ export class Controller {
     this.channel = new BroadcastChannel(`binder:${store.scope}`)
     this.channel.onmessage = () => { if (this.readOnly) void this.refresh() }
     if (remote) this.coordinator = new SyncCoordinator(store, remote, event => {
-      this.syncState = event.kind
-      this.syncError = event.kind === 'error' ? event.message : null
+      // Finish together with the refreshed record, so the UI never shows an
+      // old pending sequence between "syncing" and "synced".
+      if (event.kind !== 'syncing' || this.closed) return
+      this.syncState = 'syncing'
+      this.syncError = null
       this.publish()
     })
   }
   static async open(scope: string, label: string, remote?: Remote): Promise<Controller> {
     const store = await BrowserStore.open(scope)
+    let fetchedHead = false
     if (!await store.exists()) {
       // A new online device must read the remote root successfully. A network or
       // authorization failure must never be mistaken for an empty notebook.
       const head = await remote?.read()
       await store.initialize(head?.library ?? createLibrary(), head ?? undefined)
+      fetchedHead = !!head
     }
     const controller = new Controller(store, await store.read(), await store.view(), label, remote)
     if (!navigator.locks) throw new Error('当前浏览器缺少安全的多窗口编辑锁，请使用新版浏览器。')
@@ -72,8 +78,9 @@ export class Controller {
     })
     controller.publish()
     if (!controller.readOnly && remote) {
-      controller.interval = setInterval(() => void controller.sync(), 15000)
-      void controller.sync()
+      controller.interval = setInterval(() => void controller.checkForUpdates(), 15000)
+      if (fetchedHead) controller.lastCheck = performance.now()
+      else void controller.checkForUpdates()
     }
     return controller
   }
@@ -135,6 +142,7 @@ export class Controller {
   async flush(): Promise<void> {
     if (this.saving) return this.saving
     this.error = null
+    if (!this.queue.length) return
     this.saving = (async () => {
       while (this.queue.length) {
         const mutation = this.queue[0]
@@ -150,8 +158,23 @@ export class Controller {
   private schedule(): void {
     if (!this.remote || this.readOnly || this.closed) return
     clearTimeout(this.timer)
-    this.timer = setTimeout(() => void this.sync(), 1000)
-    this.maxTimer ??= setTimeout(() => void this.sync(), 5000)
+    const submit = () => {
+      this.cancelSchedule()
+      if (navigator.onLine !== false) void this.sync()
+    }
+    this.timer = setTimeout(submit, 1000)
+    this.maxTimer ??= setTimeout(submit, 5000)
+  }
+  private cancelSchedule(): void {
+    clearTimeout(this.timer); clearTimeout(this.maxTimer)
+    this.timer = this.maxTimer = undefined
+  }
+  async checkForUpdates(): Promise<void> {
+    if (navigator.onLine === false || this.record.conflict || this.synchronizing || this.saving || this.maxTimer !== undefined) return
+    if (globalThis.document?.hidden && !this.record.pending && this.record.sequence === this.record.syncedSequence) return
+    // Browser focus, visibility and App Frame focus often arrive together.
+    if (performance.now() - this.lastCheck < 1000) return
+    await this.sync()
   }
   async refresh(): Promise<void> {
     if (this.queue.length) return
@@ -160,16 +183,37 @@ export class Controller {
   }
   async sync(): Promise<void> {
     if (!this.coordinator || this.readOnly || this.closed || this.error) return
-    if (this.synchronizing) return this.synchronizing
-    clearTimeout(this.timer); clearTimeout(this.maxTimer); this.maxTimer = undefined
-    this.synchronizing = (async () => {
-      await this.flush()
-      clearTimeout(this.timer); clearTimeout(this.maxTimer); this.maxTimer = undefined
-      await navigator.locks.request(`binder-sync:${this.store.scope}`, () => this.coordinator!.sync())
-    })().catch(error => { this.syncError = message(error); this.syncState = 'error' }).finally(async () => {
-      await this.refresh(); this.channel.postMessage('changed'); this.synchronizing = null
-    })
+    if (this.synchronizing) {
+      const sequence = this.record.sequence
+      await this.synchronizing
+      // The edit timer can expire while a slow idle check is still in flight.
+      if (!this.syncError && !this.record.conflict && this.record.syncedSequence < sequence) await this.sync()
+      return
+    }
+    this.lastCheck = performance.now()
+    this.cancelSchedule()
+    this.synchronizing = this.runSync(this.coordinator).finally(() => { this.synchronizing = null })
     return this.synchronizing
+  }
+  private async runSync(coordinator: SyncCoordinator): Promise<void> {
+    let failure: string | null = null
+    try {
+      await this.flush()
+      this.cancelSchedule()
+      await navigator.locks.request(`binder-sync:${this.store.scope}`, () => coordinator.sync())
+    } catch (error) { failure = message(error) }
+    if (this.closed) return
+    const active = this.syncState === 'syncing'
+    if (!active && this.syncError === failure) return
+    this.syncError = failure
+    this.syncState = failure ? 'error' : 'idle'
+    // After an error the previous transfer may have reached IndexedDB even
+    // if refreshing the editor failed. Read it again before clearing the error.
+    if (active || !failure) {
+      try { await this.refresh() }
+      catch (error) { this.syncError = message(error); this.syncState = 'error'; this.publish() }
+      if (active && !this.closed) this.channel.postMessage('changed')
+    } else this.publish()
   }
   select(pageId?: string, sectionId?: string, notebookId?: string): void {
     const library = this.snapshot.library
@@ -266,7 +310,7 @@ export class Controller {
   }
   close(): void {
     this.closed = true; this.coordinator?.stop()
-    clearTimeout(this.timer); clearTimeout(this.maxTimer); clearInterval(this.interval)
+    this.cancelSchedule(); clearInterval(this.interval)
     this.channel.close(); this.releaseLock?.(); this.store.close()
   }
 }

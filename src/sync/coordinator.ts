@@ -3,6 +3,7 @@ import { mergeLibraries, type Conflict } from '../domain/merge.ts'
 
 export interface ConfirmedCommit { version?: number; rootId: string; library: Library }
 export interface RemoteHead extends ConfirmedCommit { version: number }
+export type RemoteRevision = Pick<RemoteHead, 'version' | 'rootId'>
 export interface Submission { id: string; sequence: number; baseVersion: number | null; library: Library; draft: Library }
 export interface StoredConflict { base: Library; local: Library; remote: ConfirmedCommit; conflicts: Conflict[] }
 export interface LocalRecord {
@@ -21,7 +22,8 @@ export interface LocalRepository {
   update(change: (current: LocalRecord) => LocalRecord): Promise<LocalRecord>
 }
 export interface RemoteRepository {
-  read(): Promise<RemoteHead | null>
+  readHead(): Promise<RemoteRevision | null>
+  readLibrary(rootId: string): Promise<Library>
   receipt(id: string): Promise<ConfirmedCommit | null>
   commit(submission: Submission): Promise<RemoteHead>
 }
@@ -55,12 +57,18 @@ export class SyncCoordinator {
     })
   }
   private async perform(): Promise<void> {
-    this.onEvent({ kind: 'syncing' })
+    let active = false
+    const begin = () => {
+      if (active) return
+      active = true
+      this.onEvent({ kind: 'syncing' })
+    }
     try {
       for (let attempt = 0; attempt < 6 && !this.stopped; attempt++) {
         let current = await this.local.read()
         if (current.conflict) { this.onEvent({ kind: 'conflict' }); return }
         if (current.pending) {
+          begin()
           const submission = current.pending
           const receipt = await this.remote.receipt(submission.id)
           if (receipt) { await this.acknowledge(submission, receipt); continue }
@@ -69,13 +77,21 @@ export class SyncCoordinator {
             if (!(error instanceof PreconditionFailed)) throw error
             const accepted = await this.remote.receipt(submission.id)
             if (accepted) { await this.acknowledge(submission, accepted); continue }
-            await this.local.update(record => ({ ...record, pending: null }))
+            current = await this.local.update(record => ({ ...record, pending: null }))
           }
         }
-        const head = await this.remote.read()
+        // A check is not a transfer. Compare the mutable binding before
+        // loading any immutable documents or rewriting the local record.
+        const revision = await this.remote.readHead()
         if (this.stopped) return
-        current = await this.local.read()
-        if (head && (head.version !== current.remoteVersion || head.rootId !== current.remoteRootId)) {
+        if (!revision && (current.remoteVersion !== null || current.remoteRootId !== null)) {
+          throw new Error('远端笔记入口已丢失，已保留本机内容，请先检查恢复。')
+        }
+        if (revision && (revision.version !== current.remoteVersion || revision.rootId !== current.remoteRootId)) {
+          begin()
+          const library = revision.rootId === current.remoteRootId ? current.base : await this.remote.readLibrary(revision.rootId)
+          if (this.stopped) return
+          const head: RemoteHead = { ...revision, library }
           current = await this.local.update(record => {
             const merged = mergeLibraries(record.base, record.library, head.library)
             if (!merged.ok) return { ...record, conflict: { base: record.base, local: record.library, remote: head, conflicts: merged.conflicts } }
@@ -84,11 +100,15 @@ export class SyncCoordinator {
           })
           if (current.conflict) { this.onEvent({ kind: 'conflict' }); return }
         }
-        if (head && same(current.library, current.base)) {
-          await this.local.update(record => same(record.library, record.base) ? { ...record, syncedSequence: record.sequence } : record)
+        if (revision && current.sequence === current.syncedSequence) {
+          if (active) this.onEvent({ kind: 'idle' })
+          return
+        }
+        begin()
+        if (revision && same(current.library, current.base)) {
+          await this.local.update(record => record.sequence === current.sequence ? { ...record, syncedSequence: record.sequence } : record)
           this.onEvent({ kind: 'idle' }); return
         }
-        if (!head && current.remoteVersion !== null) throw new Error('远端笔记入口已丢失，已保留本机内容，请先检查恢复。')
         await this.local.update(record => ({
           ...record,
           pending: { id: uid(), sequence: record.sequence, baseVersion: record.remoteVersion, library: structuredClone(record.library), draft: structuredClone(record.library) },
