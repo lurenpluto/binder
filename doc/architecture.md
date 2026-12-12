@@ -168,3 +168,30 @@ RDB 同时可以保存幂等结果、未决提交及保留操作日志；这些�
 7. 首版移动端只读、有限编辑或完整自由编辑分别需要多少额外工作？
 8. 单根提交的争用、目录重写与中间版本产生量是否可接受，何时需要分片或改用其它协调方式？
 9. 哪些接口缺口应反馈给 BuckyOS，哪些只是 Binder 的业务策略；临时补偿如何退出？
+
+## 9. HomeStation 快照交付（v0.1.2）
+
+用户已选择先实现 HomeStation 图文发布。`src/sharing/snapshot.ts` 用现有 ProseMirror schema 序列化当前页，复用编辑样式并在独立 DOM 中测量文字高度；将内嵌图片先栅格化，再以自包含 SVG / Canvas 导出两倍像素 PNG。图片冻结动画，不携带原图元信息；最多九张分片。整个过程不调用截图权限、不上传其它页面，也没有引入新的图像依赖。当前浏览器验收范围为 Chromium。
+
+`src/sharing/homestation.ts` 隔离上传、登记与打开协议，运行时通过当前 Binder 用户会话适配：
+
+1. 快照写入本应用 `share-drafts` 数据桶，`data_policy: temp`，默认与显式到期均为七天；键为 `homestation/<随机交付 ID>/<序号>.png`。
+2. 调用 HomeStation `object.register { objId }`，由服务用调用方的 NDM 读取权限验证持有关系。Binder 不写 HomeStation 的桶，不签发公开读取凭证。
+3. 全部登记成功后，通过 `AppFrameClient.openApp` 打开 `homestation` 的 `/?compose=...`，携带图片对象 ID、名称和短说明；没有凭证或图片字节。入口长度不超过当前系统的 4096 字符限制。
+4. HomeStation 编辑器按自身流程保存草稿、确认受众和发布。草稿／发布服务为附件建立自己的保留绑定。Binder 的临时绑定过期不应影响已被 HomeStation 保留的附件。
+
+每次跨服务操作前检查账号与 Zone 未变化；失败不会打开带不完整附件的编辑器。当前预览内重试复用已经上传／登记的图片，关闭预览后的未交付图片由临时桶策略回收。上传和公开发布是不同阶段，打开动作与上传动作分开，保证独立标签页中的用户手势可用于打开窗口。
+
+临时桶需要 AppDoc 同时声明 `storage_quota_mib`，本版设为 512 MiB；这是 `temp` / `app_data` 池的上限，不改变 `documents` 策略笔记的配额归属。已发布附件由 HomeStation 自身保留；Binder 暂存到期依赖平台清理。
+
+现有笔记对象格式、本机库版本与备份格式不变；临时快照不是新的页面权威源。HomeStation 发布结果尚无通用回调接入，因此本版只承诺“准备完成／已请求打开编辑器”，不伪造发布成功或保存未经证实的发布回执。原生页面版本关联、跨设备发布管理与重试恢复是后续工作。
+
+隔离实验证明 HomeStation 的附件登记、草稿保留、发布读取和撤回。其 standalone 模式没有 runtime-only 的跨应用持有权验证，本轮测试以 scratch 绑定证明代替；真实 Binder 会话的 `object.register` 及桌面／独立窗口交接仍需 OOD 验收。见 [实施记录](implementation-v0.1.md#10-homestation-图文快照与-012-开发包)。
+
+## 10. 私有发布记录（v0.1.3）
+
+`src/storage/graph.ts` 的 `encodePage` 同时服务文档树和预览。Zone 模式从同步确认的页面生成固定快照，准备完成后检查原页对象绑定，再把其 ID 和实际 PNG 对象 ID 交给 `PublicationLog` 持久化。私有记录及其 ID 不传入 HomeStation 的启动参数。
+
+在 `documents` 桶内，`objects/<记录 ID>` 以仅创建条件保留每一版记录。`publications/<pageId>/<逆序时间>-<handoffId>` 供页面历史按页查询。两个绑定一次原子提交，不推进笔记库根。准备重试沿用同一份数据，确认时按索引当前版本条件更新。相同结果可重试，已有的不同关联不会被覆盖。关联记录引用原始准备记录，读取时核对对象 ID 及两版数据的一致性。
+
+只有用户核对时才调用 HomeStation 的 `published.list`，按每批 20 条加载本人主页。对照已验证的帖子版本、当前条目、发布时间和有序图片对象过滤，选定后再次核对。没有自动发布回调，记录表达用户确认过的历史版本，不反映帖子的实时公开状态。字段与保留边界见[数据模型](data-model.md#81-homestation-的私有发布记录013)。

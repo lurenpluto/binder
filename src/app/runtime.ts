@@ -1,7 +1,11 @@
 import { Controller } from './controller.ts'
-import { NativeRepository, type NativeBuckets } from '../storage/native.ts'
+import { NativeRepository, type NativeBuckets, type NativeOptions } from '../storage/native.ts'
+import { encodePage } from '../storage/graph.ts'
+import { PublicationLog } from '../storage/publications.ts'
+import type { HomeStationFeed } from '../sharing/publication.ts'
 import { nativeCodec } from '../storage/codec.ts'
 import { BrowserStore } from '../storage/local.ts'
+import { homeStationPort, SHARE_BUCKET } from '../sharing/homestation.ts'
 
 export const APP_ID = 'binder.lurenpluto.bns.did'
 export async function connect(): Promise<Controller> {
@@ -30,7 +34,7 @@ export async function connect(): Promise<Controller> {
     putBytes: (...args) => authorized(() => client.putBytes(...args)),
   }
   const endpoint = bucket.bucketDataPlaneBase(buckyos.getZoneServiceURL('nfs-server'))
-  const remote = new NativeRepository({
+  const options: NativeOptions = {
     buckets, documents: bucket.userBucketId(APP_ID, user, 'documents'), assets: bucket.userBucketId(APP_ID, user, 'assets'),
     codec: nativeCodec(ndn), localAsset: id => store.asset(id),
     register: (id, text) => authorized(async () => {
@@ -45,7 +49,8 @@ export async function connect(): Promise<Controller> {
       })
       if (!response.ok) throw new Error(`文档注册失败 (${response.status})；请检查登录状态与应用上传权限`)
     }),
-  })
+  }
+  const remote = new NativeRepository(options)
   try {
     const controller = await Controller.open(scope, `${account.user_name || user} · BuckyOS`, remote)
     const { AppFrameClient, embedderOrigin, originInZone } = await import('buckyos/app-frame')
@@ -58,6 +63,20 @@ export async function connect(): Promise<Controller> {
       onFocus: focused => { if (focused) void controller.sync() },
     })
     frame.setTitle('Binder · 笔记')
+    const publications = new PublicationLog({
+      ...options,
+      list: (bucketId, query) => authorized(() => client.listObjects(bucketId, query)),
+      feed: cursor => authorized(() => buckyos.getServiceRpcClient('homestation')
+        .call<HomeStationFeed, { limit: number; cursor?: string }>('published.list', { limit: 20, cursor })),
+    })
+    controller.publications = publications
+    controller.createHomeStationShare = (page, assets) => homeStationPort({
+      checkIdentity: () => authorized(async () => {}),
+      upload: (key, bytes, expiresAt) => authorized(() => client.putBytes(bucket.userBucketId(APP_ID, user, SHARE_BUCKET), key, bytes, { contentType: 'image/png', expiresAt })),
+      register: objId => authorized(() => buckyos.getServiceRpcClient('homestation').call<{ objId: string }, { objId: string }>('object.register', { objId })),
+      save: data => publications.prepare(data),
+      openApp: path => frame.openApp({ app: 'homestation', path, mode: 'new' }),
+    }, { pageId: page.id, source: encodePage(page, assets, options.codec).id })
     return controller
   } catch (error) { store.close(); throw error }
 }

@@ -1,12 +1,25 @@
 import { ordered, validateLibrary, type Asset, type Block, type Library, type Page } from '../domain/model.ts'
 
-export interface DocumentObject { format: 'binder'; version: 1; kind: 'library' | 'notebook' | 'section' | 'page' | 'trash'; data: unknown }
+export interface DocumentObject { format: 'binder'; version: 1; kind: 'library' | 'notebook' | 'section' | 'page' | 'trash' | 'publication'; data: unknown }
 export interface EncodedObject { id: string; text: string }
 export interface ObjectCodec { encode(value: DocumentObject): EncodedObject; decode(id: string, text: string): DocumentObject }
 export interface ObjectGraph { rootId: string; objects: Map<string, string>; assets: Map<string, Asset> }
 type Edge = { id: string; ref: string; order: number }
 type SavedBlock = Block & { asset?: Asset }
 type SavedPage = Omit<Page, 'sectionId' | 'order' | 'blocks'> & { blocks: SavedBlock[] }
+
+// The share preview and the document tree must identify exactly the same page.
+// Folder placement belongs to the section edge, not to the saved page.
+export function encodePage(page: Page, assets: Library['assets'], codec: ObjectCodec): EncodedObject {
+  const { sectionId: _section, order: _order, ...body } = page
+  const blocks = page.blocks.map(block => {
+    if (block.kind === 'text') return block
+    const asset = assets[block.assetId]
+    if (!asset?.objectId) throw new Error(`图片尚未上传：${asset?.name ?? block.alt}`)
+    return { ...block, asset }
+  })
+  return codec.encode({ format: 'binder', version: 1, kind: 'page', data: { ...body, blocks } })
+}
 
 export function encodeLibrary(library: Library, codec: ObjectCodec): ObjectGraph {
   validateLibrary(library)
@@ -17,14 +30,10 @@ export function encodeLibrary(library: Library, codec: ObjectCodec): ObjectGraph
     return encoded.id
   }
   const savePage = (page: Page): string => {
-    const { sectionId: _section, order: _order, ...body } = page
-    return put('page', { ...body, blocks: page.blocks.map(block => {
-      if (block.kind === 'text') return block
-      const asset = library.assets[block.assetId]
-      if (!asset.objectId) throw new Error(`图片尚未上传：${asset.name}`)
-      assets.set(asset.id, asset)
-      return { ...block, asset }
-    }) })
+    const encoded = encodePage(page, library.assets, codec)
+    for (const block of page.blocks) if (block.kind === 'image') assets.set(block.assetId, library.assets[block.assetId])
+    objects.set(encoded.id, encoded.text)
+    return encoded.id
   }
   const notebooks: Edge[] = ordered(library.notebooks).map(notebook => {
     const sections: Edge[] = ordered(library.sections.filter(section => section.notebookId === notebook.id)).map(section => {

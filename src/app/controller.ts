@@ -1,5 +1,7 @@
 import { applyCommand, type Command } from '../domain/commands.ts'
 import { assetIds, createLibrary, ordered, same, uid, type Asset, type Library, type Page } from '../domain/model.ts'
+import type { HomeStationPort } from '../sharing/homestation.ts'
+import type { PublicationLog } from '../storage/publications.ts'
 import { appendLibrary } from '../domain/recovery.ts'
 import { BrowserStore, type ViewState } from '../storage/local.ts'
 import { exportBackup, importBackup } from '../storage/backup.ts'
@@ -15,6 +17,8 @@ function applyMutation(library: Library, mutation: Mutation): Library {
 }
 
 export class Controller {
+  createHomeStationShare?: (page: Page, assets: Library['assets']) => HomeStationPort
+  publications?: PublicationLog
   readonly store: BrowserStore
   readonly remote?: Remote
   readonly label: string

@@ -38,9 +38,9 @@ function PageMenu({ target, close, children }: { target: MenuTarget; close: (res
     onContextMenu={event => event.preventDefault()} onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) close() }}>{children}</div>
 }
 
-export function PageList({ controller, pages, currentId, sectionId, search, readOnly, busy, choose, rename, remove, run, pasted }: {
+export function PageList({ controller, pages, currentId, sectionId, search, readOnly, busy, choose, rename, remove, share, run, pasted }: {
   controller: Controller; pages: Page[]; currentId?: string; sectionId?: string; search: boolean; readOnly: boolean; busy: boolean
-  choose: (id: string) => void; rename: (id: string) => void; remove: (id: string) => void
+  choose: (id: string) => void; rename: (id: string) => void; remove: (id: string) => void; share: (id: string) => void
   run: (action: () => void | Promise<void>) => void; pasted: () => void
 }) {
   const [menu, setMenu] = useState<MenuTarget | null>(null)
@@ -92,7 +92,7 @@ export function PageList({ controller, pages, currentId, sectionId, search, read
         <button role="menuitem" tabIndex={-1} disabled={busy} onClick={() => action(() => copy(menu.pageId!))}>复制页面</button>
       </>}
       <button role="menuitem" tabIndex={-1} disabled={disabled || !clipboard || !menu.sectionId} title={clipboard ? `粘贴「${titleOf(clipboard.page)}」到此分区末尾` : '先在当前窗口复制一个页面'} onClick={() => action(() => paste(menu.sectionId))}>粘贴页面</button>
-      {menu.pageId && <><div role="separator" /><button className="danger" role="menuitem" tabIndex={-1} disabled={disabled} onClick={() => action(() => remove(menu.pageId!))}>删除页面<span>Delete</span></button></>}
+      {menu.pageId && <><div role="separator" /><button role="menuitem" tabIndex={-1} disabled={disabled} onClick={() => action(() => share(menu.pageId!))}>发布到 HomeStation</button><button className="danger" role="menuitem" tabIndex={-1} disabled={disabled} onClick={() => action(() => remove(menu.pageId!))}>删除页面<span>Delete</span></button></>}
     </PageMenu>}
   </>
 }

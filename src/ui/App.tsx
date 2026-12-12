@@ -7,8 +7,10 @@ import { format, setLink, type Format } from '../editor/Editor.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Icon } from './Icon.tsx'
 import { PageList } from './PageList.tsx'
+import { HomeStationShare } from './HomeStationShare.tsx'
+import { PublicationHistory } from './Publications.tsx'
 
-type Dialog = 'new-notebook' | 'new-section' | 'rename-page' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | null
+type Dialog = 'new-notebook' | 'new-section' | 'rename-page' | 'history' | 'trash' | 'organize' | 'move-page' | 'link' | 'storage' | 'share' | null
 function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => { ref.current!.showModal(); return () => ref.current?.close() }, [])
@@ -29,6 +31,7 @@ export function App({ controller }: { controller: Controller }) {
   const [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [selected, setSelected] = useState<string | null>(null)
   const [editor, setEditor] = useState<EditorView | null>(null), [destination, setDestination] = useState('')
   const [renaming, setRenaming] = useState<string | null>(null)
+  const [sharingPage, setSharingPage] = useState<string | null>(null)
   const [mobilePages, setMobilePages] = useState(false), [online, setOnline] = useState(navigator.onLine)
   const file = useRef<HTMLInputElement>(null), backupFile = useRef<HTMLInputElement>(null)
   const [blockHeights, setBlockHeights] = useState<Record<string, number>>({})
@@ -60,6 +63,7 @@ export function App({ controller }: { controller: Controller }) {
     const item = library.pages.find(page => page.id === id)
     if (item) { setRenaming(id); open('rename-page', item.title) }
   }
+  function sharePage(id: string) { setSharingPage(id); open('share') }
   function removePage(id: string) {
     run(() => { controller.dispatch({ kind: 'delete', type: 'page', id }); setNotice('页面已移入回收站，可随时恢复。') })
   }
@@ -131,7 +135,8 @@ export function App({ controller }: { controller: Controller }) {
           <span className="tool-divider" />
           {toolbar.map(tool => <button className="format-button" title={tool.label} aria-label={tool.label} key={tool.action} disabled={disabled || !editor || editor.isDestroyed} onMouseDown={event => event.preventDefault()} onClick={() => format(editor, tool.action)}>{tool.child}</button>)}
           <button className="format-button" title="编辑链接" aria-label="编辑链接" disabled={disabled || !editor || editor.isDestroyed} onMouseDown={event => event.preventDefault()} onClick={() => open('link')}><Icon name="link" /></button>
-          <span className="toolbar-space" /><button title="页面历史" aria-label="页面历史" disabled={!page} onClick={() => open('history')}><Icon name="history" /></button>
+          <span className="toolbar-space" /><button title="发布到 HomeStation" aria-label="发布到 HomeStation" disabled={disabled || !page} onClick={() => page && sharePage(page.id)}><Icon name="upload" /><span>发布</span></button>
+          <button title="页面历史" aria-label="页面历史" disabled={!page} onClick={() => open('history')}><Icon name="history" /></button>
           <button className="mobile-pages-toggle" aria-label="切换页面列表" onClick={() => setMobilePages(!mobilePages)}><Icon name="list" /></button>
         </div>
         {page ? <Canvas key={page.id} page={page} controller={controller} readOnly={readOnly} onEditor={setEditor} addText={addText} selected={selected} setSelected={setSelected} blockHeights={blockHeights} onMeasure={measureBlock} /> : <div className="empty-library"><Icon name="book" size={42} /><h2>{notebook ? '给想法留一页位置' : '建立你的第一本笔记'}</h2><p>{section ? '添加页面，开始自由记录。' : '用分区整理不同主题，让记录慢慢积累。'}</p><button className="primary" disabled={disabled} onClick={() => notebook ? section ? addPage() : open('new-section') : open('new-notebook')}><Icon name="plus" />{notebook ? section ? '添加页面' : '新建分区' : '新建笔记本'}</button></div>}
@@ -140,13 +145,15 @@ export function App({ controller }: { controller: Controller }) {
       <aside className={`page-rail ${mobilePages ? 'mobile-open' : ''}`} aria-label="页面列表">
         <div className="rail-heading"><h2><span className="rail-title">{query ? '搜索结果' : section?.title ?? '页面'}</span><span className="rail-count">{shownPages.length}</span></h2><button className="icon-button" title="添加页面" aria-label="添加页面" disabled={disabled || !section} onClick={addPage}><Icon name="plus" /></button></div>
         <PageList controller={controller} pages={shownPages} currentId={page?.id} sectionId={section?.id} search={!!query} readOnly={readOnly} busy={busy}
-          choose={choose} rename={renamePage} remove={removePage} run={run} pasted={() => { setSearch(''); setMobilePages(false) }} />
+          choose={choose} rename={renamePage} remove={removePage} share={sharePage} run={run} pasted={() => { setSearch(''); setMobilePages(false) }} />
         {page && <div className="page-actions"><button disabled={disabled} onClick={() => open('move-page')}>移动 / 排序</button><button disabled={disabled} onClick={() => removePage(page.id)}><Icon name="trash" size={15} />删除页面</button></div>}
       </aside>
     </div>
     <input ref={file} data-testid="image-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/avif" multiple hidden onChange={event => { if (event.target.files) run(() => images(event.target.files!)); event.target.value = '' }} />
     <input ref={backupFile} data-testid="backup-input" type="file" accept=".json,.binder.json" hidden onChange={event => { const file = event.target.files?.[0]; if (file) run(() => controller.import(file)); event.target.value = '' }} />
-    {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', 'rename-page': '重命名页面', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步' })[dialog]} close={() => setDialog(null)}>
+    {dialog && <Modal title={({ 'new-notebook': '新建笔记本', 'new-section': '新建分区', 'rename-page': '重命名页面', history: '页面历史', trash: '回收站', organize: '整理笔记', 'move-page': '移动与排序', link: '编辑链接', storage: '保存与同步', share: '发布笔记快照' })[dialog]} close={() => setDialog(null)}>
+      {dialog === 'share' && sharingPage && <HomeStationShare controller={controller} pageId={sharingPage} />}
+      {dialog === 'history' && page && controller.publications && <PublicationHistory key={page.id} pageId={page.id} log={controller.publications} readOnly={readOnly} />}
       {notice && <p className="error-text" role="alert">{notice}</p>}
       {(dialog === 'new-notebook' || dialog === 'new-section' || dialog === 'rename-page' || dialog === 'link') && <form onSubmit={event => { event.preventDefault(); run(() => {
         if (dialog === 'link') setLink(editor, value.trim())

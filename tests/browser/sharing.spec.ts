@@ -1,0 +1,91 @@
+import { test, expect, type Page } from '@playwright/test'
+import { createLibrary } from '../../src/domain/model.ts'
+import { textBlock } from '../../src/domain/commands.ts'
+
+async function start(page: Page) {
+  await page.goto('/')
+  await expect(page.getByRole('textbox', { name: '页面标题', exact: true })).toBeVisible()
+}
+async function seed(page: Page, lines: number, y = 180) {
+  const library = createLibrary()
+  library.pages[0].title = '整页快照验证'
+  library.pages[0].blocks = [{ ...textBlock(56, y), content: { type: 'doc', content: Array.from({ length: lines }, (_, n) => ({ type: 'paragraph', content: [{ type: 'text', text: `第 ${n + 1} 行 · 中文图文快照` }] })) } }]
+  await page.getByTestId('backup-input').setInputFiles({ name: 'share.binder.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ format: 'binder-backup', version: 1, exportedAt: new Date().toISOString(), library, images: [] })) })
+  await page.getByRole('button', { name: '整页快照验证', exact: true }).click()
+}
+async function pixels(page: Page, index: number) {
+  return page.locator('.snapshot-previews img').nth(index).evaluate(async element => {
+    const image = element as HTMLImageElement; await image.decode()
+    const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight
+    const ctx = canvas.getContext('2d')!; ctx.drawImage(image, 0, 0)
+    const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+    let ink = 0, red = 0
+    for (let n = 0; n < data.length; n += 4) {
+      if (data[n] < 180 && data[n + 1] < 180 && data[n + 2] < 180) ink++
+      if (data[n] > 220 && data[n + 1] < 60 && data[n + 2] < 60) red++
+    }
+    return { ink, red, width: canvas.width, height: canvas.height }
+  })
+}
+test('snapshot contains rich text and image pixels, freezes the page and offers a local download', async ({ page }, info) => {
+  await start(page); await seed(page, 3)
+  const body = page.getByRole('textbox', { name: '笔记正文' }); await body.click(); await body.press('ControlOrMeta+a')
+  await page.getByRole('button', { name: '加粗', exact: true }).click()
+  const png = await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 80
+    const ctx = canvas.getContext('2d')!; ctx.fillStyle = '#ff0000'; ctx.fillRect(0, 0, 160, 80)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.getByTestId('image-input').setInputFiles({ name: 'red.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') })
+  await expect(page.getByRole('img', { name: 'red.png' })).toBeVisible()
+  await page.getByRole('button', { name: '发布到 HomeStation', exact: true }).click()
+  await expect(page.locator('.snapshot-previews img')).toHaveCount(1)
+  const image = await pixels(page, 0)
+  expect(image.ink).toBeGreaterThan(1000); expect(image.red).toBeGreaterThan(10000)
+  await expect(page.getByRole('button', { name: '准备发布到 HomeStation' })).toBeDisabled()
+  const downloadPromise = page.waitForEvent('download'); await page.getByRole('link', { name: '下载图片' }).click()
+  const download = await downloadPromise; expect(download.suggestedFilename()).toBe('binder-1.png')
+  await download.saveAs(info.outputPath('snapshot.png'))
+  await page.getByRole('button', { name: '关闭对话框' }).click()
+  await expect(body.locator('strong')).toHaveCount(3)
+})
+test('long text is measured past its saved height and all tiles contain content', async ({ page }) => {
+  await start(page); await seed(page, 125)
+  await page.getByRole('button', { name: '整页快照验证', exact: true }).click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '发布到 HomeStation' }).click()
+  await expect(page.locator('.snapshot-previews img')).toHaveCount(3)
+  for (let n = 0; n < 3; n++) expect((await pixels(page, n)).ink).toBeGreaterThan(500)
+})
+test('oversized pages fail explicitly without generating a cropped partial share', async ({ page }) => {
+  await start(page); await seed(page, 1, 15000)
+  await page.getByRole('button', { name: '发布到 HomeStation', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('超过 9 张')
+  await expect(page.locator('.snapshot-previews img')).toHaveCount(0)
+  await expect(page.getByRole('button', { name: '准备发布到 HomeStation' })).toBeDisabled()
+})
+
+test('missing image fails the complete snapshot instead of sharing partial text', async ({ page }) => {
+  await start(page); await seed(page, 1)
+  const data = await page.evaluate(() => {
+    const canvas = document.createElement('canvas'); canvas.width = 160; canvas.height = 80
+    const ctx = canvas.getContext('2d')!; ctx.fillStyle = '#7660aa'; ctx.fillRect(0, 0, 160, 80)
+    return canvas.toDataURL().split(',')[1]
+  })
+  await page.getByTestId('image-input').setInputFiles({ name: 'missing.png', mimeType: 'image/png', buffer: Buffer.from(data, 'base64') })
+  await expect(page.getByRole('img', { name: 'missing.png' })).toBeVisible()
+  await expect(page.getByTestId('save-status')).toHaveText('已在本机保存')
+  await page.evaluate(async () => {
+    const name = (await indexedDB.databases()).find(db => db.name?.startsWith('binder-v1:'))!.name!
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.open(name)
+      request.onsuccess = () => {
+        const db = request.result, tx = db.transaction('assets', 'readwrite')
+        tx.objectStore('assets').clear()
+        tx.oncomplete = () => { db.close(); resolve() }; tx.onerror = () => reject(tx.error)
+      }
+    })
+  })
+  await page.getByRole('button', { name: '发布到 HomeStation', exact: true }).click()
+  await expect(page.getByRole('alert')).toContainText('图片尚未下载')
+  await expect(page.locator('.snapshot-previews img')).toHaveCount(0)
+})

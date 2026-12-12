@@ -4,7 +4,7 @@ import { decodeLibrary, encodeLibrary, type ObjectCodec } from './graph.ts'
 
 // This small port is implemented by the BuckyOS SDK. Keeping it injectable lets
 // the same protocol run against the actual nfs_server in integration tests.
-export interface Binding { version: number; obj_id?: string; metadata?: Record<string, string> }
+export interface Binding { version: number; obj_id?: string; created_at?: number; metadata?: Record<string, string> }
 export interface Put { key: string; obj_id: string; if_none_match?: string; if_version?: number; metadata?: Record<string, string> }
 export interface NativeBuckets {
   get(bucket: string, key: string): Promise<Binding>
@@ -21,12 +21,12 @@ export interface NativeOptions {
   register: (id: string, text: string) => Promise<void>
   localAsset: (id: string) => Promise<Blob | undefined>
 }
-const isCode = (error: unknown, code: string): boolean => !!error && typeof error === 'object' && 'code' in error && error.code === code
-const keyId = (id: string): string => {
+export const isCode = (error: unknown, code: string): boolean => !!error && typeof error === 'object' && 'code' in error && error.code === code
+export const keyId = (id: string): string => {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id)) throw new Error('无效的提交或附件标识')
   return id
 }
-const objectKey = (id: string): string => {
+export const objectKey = (id: string): string => {
   if (!/^jobj:[a-f0-9]{64}$/.test(id)) throw new Error('无效文档对象 ID')
   return `objects/${id}`
 }
