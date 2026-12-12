@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { createLibrary, same, stableString, uid } from '../src/domain/model.ts'
 import { applyCommand, textBlock } from '../src/domain/commands.ts'
 import { decodeLibrary, encodeLibrary, type ObjectCodec } from '../src/storage/graph.ts'
+import { createTable } from '../src/editor/tables.ts'
 
 const codec: ObjectCodec = {
   encode(value) { const text = stableString(value); return { id: `jobj:${createHash('sha256').update(text).digest('hex')}`, text } },
@@ -33,6 +34,23 @@ test('renaming the default section preserves its identity and all page object ID
   const restored = await decodeLibrary(after.rootId, async id => after.objects.get(id)!, codec)
   assert.deepEqual(restored.sections, [{ ...section, title: '生活记录' }])
   assert.deepEqual(restored.pages, library.pages)
+})
+test('table edits change the page object and round-trip through the existing graph', async () => {
+  let library = createLibrary()
+  const pageId = library.pages[0].id, block = textBlock(80, 180)
+  const write = (value: string) => applyCommand(library, { kind: 'block.set', pageId, block: {
+    ...block, content: { type: 'doc', content: [createTable(1, 2, [['进度', value]]).toJSON()] },
+  } }, 2000)
+  library = write('75%')
+  const before = encodeLibrary(library, codec)
+  library = write('100%')
+  const after = encodeLibrary(library, codec)
+  const pageObject = (graph: typeof before) => [...graph.objects].find(([, text]) => JSON.parse(text).kind === 'page')!
+  assert.notEqual(pageObject(before)[0], pageObject(after)[0])
+  assert.match(pageObject(after)[1], /100%/)
+  assert.equal(before.objects.size, after.objects.size)
+  const restored = await decodeLibrary(after.rootId, async id => after.objects.get(id)!, codec)
+  assert(same(restored.pages, library.pages))
 })
 test('moving a page changes directory objects while reusing the page content object', () => {
   let library = createLibrary(1000)

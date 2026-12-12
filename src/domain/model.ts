@@ -1,3 +1,5 @@
+import { validateTable } from './table.ts'
+
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
 export interface RichNode { type: string; text?: string; attrs?: Record<string, Json>; marks?: { type: string; attrs?: Record<string, Json> }[]; content?: RichNode[] }
 export interface Placement { x: number; y: number; width: number; height: number }
@@ -5,7 +7,7 @@ export interface TextBlock extends Placement { id: string; kind: 'text'; content
 export interface ImageBlock extends Placement { id: string; kind: 'image'; assetId: string; alt: string }
 export type Block = TextBlock | ImageBlock
 export function hasContent(node: RichNode): boolean {
-  return node.type === 'horizontal_rule' || (node.type === 'text' && /[^\s\u200b]/u.test(node.text ?? '')) ||
+  return node.type === 'table' || node.type === 'horizontal_rule' || (node.type === 'text' && /[^\s\u200b]/u.test(node.text ?? '')) ||
     !!node.content?.some(hasContent)
 }
 export function visibleBlock(block: Block): boolean {
@@ -33,7 +35,9 @@ export const titleOf = (page: Pick<Page, 'title'>): string => page.title.trim() 
 export const emptyText = (): RichNode => ({ type: 'doc', content: [{ type: 'paragraph' }] })
 export function plainText(node: RichNode): string {
   if (node.text) return node.text
-  return (node.content ?? []).map(plainText).join(['doc', 'bullet_list', 'ordered_list'].includes(node.type) ? '\n' : '')
+  if (node.type === 'hard_break') return '\n'
+  const separator = node.type === 'table_row' ? '\t' : ['doc', 'bullet_list', 'ordered_list', 'table', 'table_cell', 'table_header'].includes(node.type) ? '\n' : ''
+  return (node.content ?? []).map(plainText).join(separator)
 }
 export function pageText(page: Page): string {
   return page.blocks.map(block => block.kind === 'text' ? plainText(block.content) : block.alt).join('\n')
@@ -81,8 +85,8 @@ export function validateLibrary(value: unknown): asserts value is Library {
   }
   const checkNotebook = (item: Notebook) => { if (!text(item.title) || !text(item.color, 32) || !number(item.order) || !number(item.createdAt)) fail('笔记本') }
   const checkSection = (item: Section) => { if (!text(item.title) || !id(item.notebookId) || !number(item.order) || !number(item.createdAt)) fail('分区') }
-  const nodeTypes = new Set(['doc', 'paragraph', 'text', 'heading', 'bullet_list', 'ordered_list', 'list_item', 'blockquote', 'code_block', 'hard_break', 'horizontal_rule'])
-  const blockTypes = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'blockquote', 'code_block', 'horizontal_rule'])
+  const blockTypes = new Set(['paragraph', 'heading', 'bullet_list', 'ordered_list', 'blockquote', 'code_block', 'horizontal_rule', 'table'])
+  const nodeTypes = new Set([...blockTypes, 'doc', 'text', 'list_item', 'hard_break', 'table_row', 'table_cell', 'table_header'])
   const markTypes = new Set(['strong', 'em', 'code', 'link', 'underline'])
   const checkNode = (node: RichNode, depth = 0): void => {
     if (!record(node) || depth > 40 || !nodeTypes.has(node.type) || (node.text !== undefined && !text(node.text, 2_000_000))) fail('富文本')
@@ -102,6 +106,8 @@ export function validateLibrary(value: unknown): asserts value is Library {
       node.content.forEach(child => checkNode(child, depth + 1))
     }
     const children = node.content ?? []
+    if (node.type === 'table') validateTable(node)
+    if (['table_cell', 'table_header'].includes(node.type) && (!children.length || children.some(child => child.type !== 'paragraph'))) fail('单元格内容')
     if (['text', 'hard_break', 'horizontal_rule'].includes(node.type) && children.length) fail('叶节点内容')
     if (['doc', 'blockquote'].includes(node.type) && (!children.length || children.some(child => !blockTypes.has(child.type)))) fail('文档块结构')
     if (['paragraph', 'heading'].includes(node.type) && children.some(child => !['text', 'hard_break'].includes(child.type))) fail('段落结构')

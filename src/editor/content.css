@@ -1,1 +1,8 @@
 .ProseMirror{padding:6px 12px;outline:none;font-size:15px;line-height:1.5;word-wrap:break-word;overflow-wrap:anywhere}.ProseMirror p{margin:0}.ProseMirror p:last-child{margin:0}.ProseMirror h1{font-size:25px}.ProseMirror h2{font-size:21px}.ProseMirror h3{font-size:18px}.ProseMirror h1,.ProseMirror h2,.ProseMirror h3{line-height:1.5;margin:9px 0 12px}.ProseMirror ul,.ProseMirror ol{padding-left:24px;margin:6px 0}.ProseMirror li p{margin:0}.ProseMirror blockquote{margin:10px 0;border-left:3px solid #c5b6d8;padding-left:16px;color:#887a97}.ProseMirror pre{background:var(--panel);padding:12px;white-space:pre-wrap;border-radius:4px}.ProseMirror code{font-family:ui-monospace,monospace;background:var(--panel);border-radius:3px;padding:1px 3px}
+.ProseMirror .tableWrapper{overflow-x:auto;scrollbar-width:thin}
+.ProseMirror table{table-layout:fixed;border-collapse:collapse;width:100%;margin:4px 0;overflow:hidden;line-height:1.45;font-size:14px}
+.ProseMirror td,.ProseMirror th{position:relative;vertical-align:top;border:1px solid #ccc8d6;padding:4px 8px;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+.ProseMirror th{font-weight:600;background:#f2eff9}
+.ProseMirror .selectedCell:after{content:"";position:absolute;inset:0;pointer-events:none;z-index:2;background:#8267ca38}
+.ProseMirror .column-resize-handle{position:absolute;z-index:3;top:0;bottom:0;right:-2px;width:4px;background:#9075cb;pointer-events:none}
+.ProseMirror.resize-cursor{cursor:col-resize}

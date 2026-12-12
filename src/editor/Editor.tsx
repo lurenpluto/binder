@@ -1,11 +1,15 @@
-import { useLayoutEffect, useRef } from 'react'
-import { EditorState, type Command } from 'prosemirror-state'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { EditorState, Selection, type Command } from 'prosemirror-state'
 import { EditorView } from 'prosemirror-view'
 import { baseKeymap, chainCommands, setBlockType, toggleMark } from 'prosemirror-commands'
 import { closeHistory, history, redo, undo } from 'prosemirror-history'
 import { keymap } from 'prosemirror-keymap'
 import { liftListItem, sinkListItem, splitListItem, wrapInList } from 'prosemirror-schema-list'
 import { schema } from './schema.ts'
+import { CellSelection, columnResizing, deleteCellSelection, goToNextCell, isInTable, tableEditing } from 'prosemirror-tables'
+import { CELL_WIDTH, clipboardText, exitTable, nextCell } from './tables.ts'
+import { TableMenu } from './TableMenu.tsx'
+import { menuAnchor, type MenuAnchor } from '../ui/ContextMenu.tsx'
 import { hasContent, same, type RichNode } from '../domain/model.ts'
 
 export type Format = 'bold' | 'italic' | 'underline' | 'paragraph' | 'heading' | 'list' | 'numbered' | 'undo' | 'redo'
@@ -31,26 +35,60 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus }: {
   content: RichNode; onChange: (content: RichNode) => void; onFocus: (view: EditorView) => void; readOnly: boolean; autoFocus: boolean
 }) {
   const host = useRef<HTMLDivElement>(null), editor = useRef<EditorView | null>(null)
+  const [menu, setMenu] = useState<MenuAnchor | null>(null)
   const callbacks = useRef({ onChange, onFocus, readOnly }); callbacks.current = { onChange, onFocus, readOnly }
   useLayoutEffect(() => {
     const view = new EditorView(host.current!, {
-      state: EditorState.create({ schema, doc: schema.nodeFromJSON(content), plugins: [history(), keymap({
+      state: EditorState.create({ schema, doc: schema.nodeFromJSON(content), plugins: [history(),
+        columnResizing({ cellMinWidth: 40, defaultCellMinWidth: CELL_WIDTH }), keymap({
         'Mod-b': toggleMark(schema.marks.strong), 'Mod-i': toggleMark(schema.marks.em), 'Mod-u': toggleMark(schema.marks.underline),
         'Mod-z': undo, 'Mod-Shift-z': redo, 'Mod-y': redo,
         Enter: chainCommands(splitListItem(schema.nodes.list_item), baseKeymap.Enter),
-        Tab: sinkListItem(schema.nodes.list_item), 'Shift-Tab': liftListItem(schema.nodes.list_item),
-      }), keymap(baseKeymap)] }),
+        'Shift-Enter': (state, dispatch) => {
+          if (!isInTable(state)) return false
+          dispatch?.(state.tr.replaceSelectionWith(schema.nodes.hard_break.create()).scrollIntoView())
+          return true
+        },
+        'Mod-Enter': exitTable,
+        Tab: chainCommands(nextCell, sinkListItem(schema.nodes.list_item)),
+        'Shift-Tab': chainCommands(goToNextCell(-1), liftListItem(schema.nodes.list_item)),
+        Delete: deleteCellSelection, Backspace: deleteCellSelection,
+      }), keymap(baseKeymap), tableEditing()] }),
+      clipboardTextSerializer: clipboardText,
       attributes: { role: 'textbox', 'aria-label': '笔记正文', 'aria-multiline': 'true', spellcheck: 'false' },
       editable: () => !callbacks.current.readOnly,
       dispatchTransaction(transaction) {
-        // Clearing the editor must be undoable separately from recent typing.
-        const content = transaction.docChanged ? transaction.doc.toJSON() as RichNode : undefined
+        if (callbacks.current.readOnly && transaction.docChanged) return
+        const content = transaction.docChanged ? transaction.doc.toJSON() : null
         if (content && !view.composing && !hasContent(content) && hasContent(view.state.doc.toJSON())) closeHistory(transaction)
-        view.updateState(view.state.apply(transaction))
-        if (content) callbacks.current.onChange(content)
+        // Table plugins can append column repairs. Persist the final document.
+        const next = view.state.apply(transaction)
+        const changed = next.doc !== view.state.doc
+        view.updateState(next)
+        if (changed) callbacks.current.onChange(content && next.doc === transaction.doc ? content : next.doc.toJSON())
       },
       handleDOMEvents: {
         focus: () => { callbacks.current.onFocus(view); return false },
+        contextmenu: (view, event) => {
+          const cell = (event.target as HTMLElement).closest<HTMLElement>('td,th')
+          if (!view.editable || !cell) return false
+          event.preventDefault()
+          if (!cell.classList.contains('selectedCell') || !(view.state.selection instanceof CellSelection)) {
+            const pos = view.posAtDOM(cell, 0)
+            view.dispatch(view.state.tr.setSelection(Selection.near(view.state.doc.resolve(pos))))
+          }
+          setMenu(menuAnchor(cell, event.clientX, event.clientY))
+          return true
+        },
+        keydown: (view, event) => {
+          if (!view.editable || !isInTable(view.state) || !(event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) return false
+          const cell = view.domAtPos(view.state.selection.from).node
+          const trigger = (cell instanceof Element ? cell : cell.parentElement)?.closest<HTMLElement>('td,th')
+          if (!trigger) return false
+          event.preventDefault()
+          setMenu(menuAnchor(trigger))
+          return true
+        },
         click: (_view, event) => {
           const anchor = (event.target as HTMLElement).closest('a')
           if (anchor && !(event.ctrlKey || event.metaKey)) { event.preventDefault(); return true }
@@ -72,5 +110,8 @@ export function Editor({ content, onChange, onFocus, readOnly, autoFocus }: {
       view.updateState(EditorState.create({ schema, doc: schema.nodeFromJSON(content), plugins: view.state.plugins }))
     }
   }, [content, readOnly])
-  return <div ref={host} className="editor-host" />
+  return <>
+    <div ref={host} className="editor-host" />
+    {menu && editor.current && <TableMenu view={editor.current} target={menu} dismiss={() => setMenu(null)} />}
+  </>
 }

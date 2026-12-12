@@ -1,4 +1,5 @@
 const paths: Record<string, string> = {
+  table: 'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM3 9h18M3 14h18M9 9v11M15 9v11',
   plus: 'M12 5v14M5 12h14', search: 'm20 20-5-5M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0',
   text: 'M5 5h14M12 5v15M8 20h8M5 5v3M19 5v3', image: 'M4 4h16v16H4zM4 16l5-6 5 6 3-3 3 4M16 8h.01',
   more: 'M5 12h.01M12 12h.01M19 12h.01', chevron: 'm8 10 4 4 4-4', close: 'm6 6 12 12M6 18 18 6',

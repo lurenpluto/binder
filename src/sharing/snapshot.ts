@@ -1,5 +1,7 @@
 import { DOMSerializer } from 'prosemirror-model'
+import { updateColumnsOnResize } from 'prosemirror-tables'
 import { schema } from '../editor/schema.ts'
+import { CELL_WIDTH } from '../editor/tables.ts'
 import contentStyle from '../editor/content.css?inline'
 import editorStyle from 'prosemirror-view/style/prosemirror.css?inline'
 import { titleOf, visibleBlock, type Page } from '../domain/model.ts'
@@ -42,7 +44,7 @@ export async function pageSnapshot(page: Page, readImage: (id: string) => Promis
   // Reject gigantic horizontal bounds before allocating DOM/images. Text height
   // is measured below; saved TextBlock.height is deliberately not used.
   const blocks = page.blocks.filter(visibleBlock)
-  const width = Math.ceil(Math.max(640, ...blocks.map(block => block.x + block.width + 40)))
+  let width = Math.ceil(Math.max(640, ...blocks.map(block => block.x + block.width + 40)))
   snapshotTiles(width, Math.max(160, ...blocks.map(block => block.y + (block.kind === 'image' ? block.height : 1) + 40)))
   const host = document.createElement('div')
   host.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none;visibility:hidden'
@@ -63,7 +65,19 @@ export async function pageSnapshot(page: Page, readImage: (id: string) => Promis
       node.style.cssText = `left:${block.x}px;top:${block.y}px;width:${block.width}px`
       if (block.kind === 'text') {
         const text = document.createElement('div'); text.className = 'ProseMirror'
-        text.append(DOMSerializer.fromSchema(schema).serializeFragment(schema.nodeFromJSON(block.content).content))
+        const doc = schema.nodeFromJSON(block.content)
+        text.append(DOMSerializer.fromSchema(schema).serializeFragment(doc.content))
+        // The live TableView creates its colgroup outside the schema. Rebuild
+        // it here without the editor's horizontal scrolling viewport.
+        const tables = text.querySelectorAll('table')
+        let index = 0
+        doc.descendants(child => {
+          if (child.type !== schema.nodes.table) return true
+          const table = tables[index++], cols = document.createElement('colgroup')
+          table.prepend(cols)
+          updateColumnsOnResize(child, cols, table, CELL_WIDTH)
+          return false
+        })
         // ProseMirror's editing view adds a trailing break for empty paragraphs
         // and a final hard_break. Reproduce that layout without an editor.
         text.querySelectorAll('p,h1,h2,h3').forEach(paragraph => {
@@ -90,7 +104,9 @@ export async function pageSnapshot(page: Page, readImage: (id: string) => Promis
         node.append(image)
       }
       root.append(node)
+      if (node.scrollWidth > node.clientWidth) width = Math.max(width, node.offsetLeft + node.scrollWidth + 40)
     }
+    root.style.width = `${width}px`
     const height = Math.ceil(Math.max(180, title.offsetTop + title.offsetHeight + 40, ...Array.from(root.querySelectorAll<HTMLElement>('.snapshot-block')).map(node => node.offsetTop + node.offsetHeight + 40)))
     const tiles = snapshotTiles(width, height)
     root.style.height = `${height}px`

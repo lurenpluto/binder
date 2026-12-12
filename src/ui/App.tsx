@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import type { EditorView } from 'prosemirror-view'
+import type { Node as PMNode } from 'prosemirror-model'
 import { Controller, message, selection } from '../app/controller.ts'
 import { textBlock } from '../domain/commands.ts'
 import { ordered, pageText, titleOf, uid, visibleBlock, type Section } from '../domain/model.ts'
 import { format, setLink, type Format } from '../editor/Editor.tsx'
+import { clipboardTable, createTable, insertTable, pasteTable } from '../editor/tables.ts'
+import { TablePicker } from './TablePicker.tsx'
 import { Canvas } from './Canvas.tsx'
 import { Icon } from './Icon.tsx'
 import { PageList } from './PageList.tsx'
@@ -93,11 +96,16 @@ export function App({ controller }: { controller: Controller }) {
     if (!section) return open('new-section')
     const id = uid(); controller.dispatch({ kind: 'page.add', id, sectionId: section.id }); controller.select(id); setSearch(''); setMobilePages(false)
   }
-  function addText(x?: number, y?: number) {
+  function addText(x?: number, y?: number, table?: PMNode) {
     if (!page) return
     const position = controller.getSnapshot().view.positions[page.id]
     const block = textBlock(x ?? (position?.x ?? 0) + 56, y ?? Math.max(180, (position?.y ?? 0) + 180, ...page.blocks.filter(visibleBlock).map(block => block.y + (blockHeights[block.id] ?? block.height + 20) + 60)))
-    setSelected(block.id); controller.beginText(page.id, block)
+    setSelected(block.id)
+    if (table) {
+      block.width = Math.max(block.width, Math.min(860, table.firstChild!.childCount * 112 + 26))
+      block.content = { type: 'doc', content: [table.toJSON()] }
+      controller.dispatch({ kind: 'block.set', pageId: page.id, block })
+    } else controller.beginText(page.id, block)
   }
   async function images(files: FileList | File[]) {
     if (!page || readOnly) return
@@ -111,6 +119,33 @@ export function App({ controller }: { controller: Controller }) {
   const shownPages = query ? library.pages.filter(item => `${item.title}\n${pageText(item)}`.toLocaleLowerCase().includes(query)) : pages
   const status = snapshot.error ? '本机保存失败' : snapshot.saving ? '正在保存…' : record.conflict ? '有同步冲突' : !controller.remote ? '已在本机保存' : !online ? '已在本机保存 · 离线' : snapshot.syncError ? '已在本机保存 · 同步失败' : snapshot.sync === 'syncing' ? '正在同步…' : record.sequence > record.syncedSequence || record.pending ? '已在本机保存 · 等待同步' : '已同步'
   const disabled = readOnly || busy
+  useEffect(() => {
+    if (!page || disabled || dialog) return
+    // An unfocused canvas receives paste on the document body. Check for
+    // tabular data before the image handler picks up a spreadsheet preview.
+    function paste(event: ClipboardEvent) {
+      const target = event.target
+      if (!(target instanceof HTMLElement) || !event.clipboardData || event.defaultPrevented) return
+      const view = editor && !editor.isDestroyed && editor.dom.contains(target) ? editor : null
+      if (view?.state.selection.$from.parent.type.spec.code) return
+      if (!view && target !== document.body && !target.matches('.canvas,.canvas-viewport,.blank-page')) return
+      try {
+        const table = clipboardTable(event.clipboardData)
+        if (!table) return
+        event.preventDefault()
+        event.stopPropagation()
+        setNotice('')
+        if (view) pasteTable(view, table, event)
+        else addText(undefined, undefined, table)
+      } catch (error) {
+        event.preventDefault()
+        event.stopPropagation()
+        setNotice(message(error))
+      }
+    }
+    document.addEventListener('paste', paste, true)
+    return () => document.removeEventListener('paste', paste, true)
+  })
   const movePageOptions = library.sections.map(item => <option key={item.id} value={item.id}>{library.notebooks.find(n => n.id === item.notebookId)?.title} / {item.title}</option>)
   const toolbar: { action: Format; label: string; child: ReactNode }[] = [
     { action: 'paragraph', label: '正文样式', child: <span>Aa</span> }, { action: 'heading', label: '标题样式', child: <strong>H₂</strong> },
@@ -176,6 +211,14 @@ export function App({ controller }: { controller: Controller }) {
         <div className="toolbar" aria-label="编辑工具">
           <button disabled={disabled || !page} onClick={() => addText()}><Icon name="text" /><span>文字框</span></button>
           <button disabled={disabled || !page} onClick={() => file.current?.click()}><Icon name="image" /><span>图片</span></button>
+          <TablePicker key={page?.id} editor={editor} disabled={disabled || !page} onLeave={() => {
+            const draft = snapshot.emptyText
+            if (draft) controller.discardEmptyText(draft.pageId, draft.block.id)
+          }} insert={(view, rows, cols) => run(() => {
+            const table = createTable(rows, cols)
+            if (view) insertTable(view, table)
+            else addText(undefined, undefined, table)
+          })} />
           <span className="tool-divider" />
           {toolbar.map(tool => <button className="format-button" title={tool.label} aria-label={tool.label} key={tool.action} disabled={disabled || !editor || editor.isDestroyed} onMouseDown={event => event.preventDefault()} onClick={() => format(editor, tool.action)}>{tool.child}</button>)}
           <button className="format-button" title="编辑链接" aria-label="编辑链接" disabled={disabled || !editor || editor.isDestroyed} onMouseDown={event => event.preventDefault()} onClick={() => open('link')}><Icon name="link" /></button>

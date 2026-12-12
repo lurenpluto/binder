@@ -10,6 +10,7 @@ import { NativeRepository } from '../src/storage/native.ts'
 import { nativeCodec } from '../src/storage/codec.ts'
 import { createLibrary, uid } from '../src/domain/model.ts'
 import { applyCommand, textBlock } from '../src/domain/commands.ts'
+import { createTable } from '../src/editor/tables.ts'
 import { PreconditionFailed, SyncCoordinator } from '../src/sync/coordinator.ts'
 
 const sdkPath = process.env.BINDER_SDK_PATH ?? '/opt/buckyos/libexec/buckyos-tool/dist/node.mjs'
@@ -148,7 +149,10 @@ try {
   const page = library.pages[0], sectionId = uid(), imageId = uid()
   library = applyCommand(library, { kind: 'section.add', id: sectionId, notebookId: library.notebooks[0].id, title: '第二分区' })
   library = applyCommand(library, { kind: 'block.set', pageId: page.id, block: textBlock() })
-  library = applyCommand(library, { kind: 'block.set', pageId: page.id, block: textBlock(600, 160) })
+  const table = createTable(2, 2, [['角色', '进度'], ['测试', '75%']]).toJSON()
+  library = applyCommand(library, { kind: 'block.set', pageId: page.id, block: {
+    ...textBlock(600, 160), content: { type: 'doc', content: [table] },
+  } })
   const png = new Blob([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/GxkAAAAASUVORK5CYII=', 'base64')], { type: 'image/png' })
   library = applyCommand(library, { kind: 'asset.add', asset: { id: imageId, name: 'probe.png', mime: png.type, size: png.size } })
   library = applyCommand(library, { kind: 'block.set', pageId: page.id, block: { id: uid(), kind: 'image', assetId: imageId, alt: '测试图片', x: 100, y: 400, width: 200, height: 200 } })
@@ -163,6 +167,8 @@ try {
   const reopened = await repository.read()
   assert.deepEqual(reopened, saved)
   assert.equal(reopened.library.pages[0].blocks.length, 3)
+  assert.deepEqual(reopened.library.pages[0].blocks[1].content.content[0], structuredClone(table))
+  passed('note table round-trip inside the native page object')
   assert.deepEqual(Buffer.from(await (await repository.image(reopened.library.assets[imageId])).arrayBuffer()), Buffer.from(await png.arrayBuffer()))
   const receipt = await repository.receipt(submission.id)
   assert.equal(receipt.rootId, saved.rootId)

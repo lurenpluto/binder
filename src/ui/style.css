@@ -1,4 +1,15 @@
 @import "../editor/content.css";
+.table-picker{position:fixed;z-index:32;width:246px;max-width:calc(100vw - 16px);max-height:calc(100dvh - 16px);overflow:auto;padding:14px;background:var(--surface);color:var(--ink);border:1px solid var(--border);border-radius:10px;box-shadow:0 8px 28px #30204824;font-size:13px}
+.table-summary,.table-picker form,.table-picker label{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.table-summary span{font-size:12px;color:var(--accent)}
+.table-sizes{display:grid;grid-template-columns:repeat(8,1fr);margin:12px -2px}
+.table-sizes button{padding:0;min-height:24px;border:0;border-radius:0;background:transparent}
+.table-sizes button:after{content:"";width:calc(100% - 4px);height:19px;border:1px solid #d8d3e1;border-radius:3px;box-sizing:border-box}
+.table-sizes .filled:after{background:#eae4fb;border-color:#9682c6}
+.table-sizes button:focus-visible{outline-offset:-2px}
+.table-picker form{padding-top:11px;border-top:1px solid var(--border)}
+.table-picker input{width:51px;padding:6px 4px;font-size:12px}
+.table-picker form button{padding:5px 10px;min-height:30px}
 .publications{margin:0 0 12px}
 .publication-card{margin:12px 0;padding:12px;border:1px solid var(--border,#dedbe6);border-radius:8px;font-size:13px;line-height:1.6;overflow-wrap:anywhere}
 .publication-card details{margin:8px 0}

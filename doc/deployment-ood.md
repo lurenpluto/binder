@@ -25,7 +25,7 @@ cd /home/bucky/work/binder
 node scripts/deploy-ood.mjs
 ```
 
-这条命令部署 `package.json` 当前版本对应的现有包，自动区分首次安装、升级和已经安装相同内容。本轮已准备 `releases/binder-0.1.7.pikg`，支持右键顶部分区标签重命名。
+这条命令部署 `package.json` 当前版本对应的现有包，自动区分首次安装、升级和已经安装相同内容。本轮开发包为 `releases/binder-0.1.8.pikg`，支持笔记表格。先备份并更新同一笔记库的各端，关闭旧标签页后再创建表格。旧版无法读取含表格的笔记库。
 
 以后修改源码后，可以一次完成打包和部署：
 

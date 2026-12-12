@@ -127,7 +127,7 @@ export function Canvas({ page, controller, readOnly, onEditor, addText, selected
         <input aria-label="页面标题" placeholder="无标题页面" value={page.title} readOnly={readOnly} maxLength={10000} onChange={event => controller.dispatch({ kind: 'rename', type: 'page', id: page.id, title: event.target.value })} />
         <div className="page-date">{new Date(page.createdAt).toLocaleDateString('zh-CN', { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' })}<span>·</span>{new Date(page.createdAt).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false })}</div>
       </div>
-      {!displayed.length && <div className="blank-page"><span className="blank-symbol"><Icon name="text" size={28} /></span><h2>从一个想法开始</h2><p>双击空白处写下文字，或在这里粘贴一张图片。</p><button disabled={readOnly} onClick={() => addText(56, 180)}><Icon name="plus" size={16} />开始记录</button><span className="blank-note">自由摆放，让笔记按你的方式展开</span></div>}
+      {!displayed.length && <div className="blank-page"><span className="blank-symbol"><Icon name="text" size={28} /></span><h2>从一个想法开始</h2><p>双击空白处写下文字，也可以粘贴图片或表格。</p><button disabled={readOnly} onClick={() => addText(56, 180)}><Icon name="plus" size={16} />开始记录</button><span className="blank-note">自由摆放，让笔记按你的方式展开</span></div>}
       {displayed.map(block => <ContentBlock key={`${page.id}:${block.id}`} block={block} pageId={page.id} controller={controller} readOnly={readOnly} active={selected === block.id}
         onSelect={() => select(block.id)} onEditor={view => { select(block.id); onEditor(view) }} autoFocus={selected === block.id || block.id === empty?.block.id} onMeasure={onMeasure} />)}
     </div>
